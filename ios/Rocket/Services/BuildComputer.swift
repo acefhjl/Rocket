@@ -299,6 +299,12 @@ final class BuildComputer {
 
     static let updateFailedKey = "bc.updateFailed"
 
+    /// Asks for the update again right away, for example when the AI has fixed what stopped it.
+    func updateAgain(_ app: AppModel) async {
+        UserDefaults.standard.removeObject(forKey: Self.updateFailedKey)
+        await setUp(app)
+    }
+
     private func updateSprite(_ app: AppModel) async {
         let line = "Updating your computer to this version of Rocket (about a minute)…"
         status = .working(line)
@@ -323,8 +329,8 @@ final class BuildComputer {
         guard case .stillOlder(let why) = out else { return }
         UserDefaults.standard.set(ComputerUpdate.failed(Self.commit), forKey: Self.updateFailedKey)
         guard app.problem == nil else { return }
-        app.problem = FriendlyError("Rocket's computer couldn't update. It carries on with its older version, and Rocket tries again later.",
-                                    action: "OK", detail: why)
+        app.problem = FriendlyError("Rocket's computer couldn't update. Rocket works, but with the older version there. The AI can look at what's wrong and fix it.",
+                                    action: ComputerUpdate.repairAction, detail: why)
     }
 
     // MARK: Building Rocket's E2B templates from the phone
