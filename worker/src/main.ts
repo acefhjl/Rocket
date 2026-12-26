@@ -6,7 +6,7 @@ import { E2BPreviewHost } from './previewHost.js'
 import { E2BInspector } from './features/inspector.js'
 import { keepTrustFresh } from './trust.js'
 import { oneProviderDrawer } from './features/pictures.js'
-import { readSpriteConfig, routeThroughGateway, ownerCheck, keepAwake, runningCommit, startUpdate, gatewayCatalog, gatewayRoot, shapeCatalog, machineInfo, detectCustomAI } from './sprite.js'
+import { readSpriteConfig, routeThroughGateway, ownerCheck, keepAwake, runningCommit, updater, gatewayCatalog, gatewayRoot, shapeCatalog, machineInfo, detectCustomAI } from './sprite.js'
 import { SpritePreviewHost } from './spritePreview.js'
 
 keepTrustFresh()
@@ -34,6 +34,9 @@ const port = Number(process.env.PORT ?? 8080)
 const spritePreviews = sprite ? new SpritePreviewHost({ projectDir: (slug) => path.join(home, 'projects', slug), logDir: path.join(path.dirname(home), 'previews'), publicUrl: sprite.url }) : undefined
 const catalog = sprite ? gatewayCatalog(sprite, direct) : undefined
 const customAI = detectCustomAI()
+const updates = sprite ? updater(sprite) : undefined
+// Read once: an update changes the folder before this process is replaced, and the phone waits for the code that answers.
+const running = sprite ? runningCommit(sprite) : null
 let broadcast: (e: unknown) => void = () => {}
 const app = createApp({
   root: home,
@@ -62,13 +65,13 @@ const app = createApp({
 const srv = createServer(secrets, {
   file: (p) => app.file(p),
   async route(method, path, body) {
-    if (method === 'GET' && path === '/status') return { status: 200, body: { version: VERSION, sandbox: process.env.E2B_SANDBOX_ID ?? null, machine: sprite ? 'sprite' : 'e2b', commit: sprite ? runningCommit(sprite) : null, ...(sprite ? { info: machineInfo(home) } : {}) } }
+    if (method === 'GET' && path === '/status') return { status: 200, body: { version: VERSION, sandbox: process.env.E2B_SANDBOX_ID ?? null, machine: sprite ? 'sprite' : 'e2b', commit: running, ...(sprite ? { info: machineInfo(home), update: updates!.state() } : {}) } }
     // The phone asks for the commit its app was built from; never while a job is working.
     if (sprite && method === 'POST' && path === '/update') {
       if ([...app.jobs.values()].some((j) => j.status === 'running' || j.status === 'queued')) return { status: 409, body: { error: 'Rocket is working on something; it updates after.' } }
       const commit = String((body as any)?.commit ?? '')
-      if (commit === runningCommit(sprite)) return { status: 200, body: { updating: false, commit } }
-      return startUpdate(sprite, commit) ? { status: 202, body: { updating: true, commit } } : { status: 400, body: { error: 'bad commit' } }
+      if (commit === running) return { status: 200, body: { updating: false, commit } }
+      return updates!.start(commit) ? { status: 202, body: { updating: true, commit } } : { status: 400, body: { error: 'bad commit' } }
     }
     return app.route(method, path, body)
   },

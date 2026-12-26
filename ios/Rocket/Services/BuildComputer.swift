@@ -277,14 +277,7 @@ final class BuildComputer {
             }
             // The computer runs exactly the code this app was built from; it updates itself when they differ.
             if Self.commit.count == 40, let st = try? await call("GET", "/status"), (st["commit"] as? String) != Self.commit {
-                status = .working("Updating your computer to this version of Rocket (about a minute)…")
-                if (try? await call("POST", "/update", ["commit": Self.commit])) != nil {
-                    try? await Task.sleep(for: .seconds(8))
-                    for _ in 0..<75 {
-                        if let s = try? await call("GET", "/status"), (s["commit"] as? String) == Self.commit { break }
-                        try? await Task.sleep(for: .seconds(4))
-                    }
-                }
+                await updateSprite(app)
             }
             // A restart forgets nothing on the computer, but open each project again so it's surely current.
             app.openedProjects.removeAll()
@@ -301,6 +294,32 @@ final class BuildComputer {
             failureDetail = [msg, f?.detail ?? ""].filter { !$0.isEmpty }.joined(separator: "\n")
             status = .failed(msg)
         }
+    }
+
+    private func updateSprite(_ app: AppModel) async {
+        let line = "Updating your computer to this version of Rocket (about a minute)…"
+        status = .working(line)
+        // Leaving Rocket now would let the computer sleep in the middle, so iOS is asked for a little more time.
+        let time = BackgroundTime("Update")
+        defer { time.end() }
+        let out = await ComputerUpdate.run(
+            to: Self.commit,
+            ask: { try await self.call("POST", "/update", ["commit": Self.commit]) },
+            status: {
+                // A computer that's starting again can leave a request hanging: look again soon instead of waiting a minute.
+                guard var req = try? self.request("GET", "/status") else { return nil }
+                req.timeoutInterval = 10
+                guard let r = try? await URLSessionTransport().send(req), r.ok,
+                      let obj = (try? JSONSerialization.jsonObject(with: r.body)) as? [String: Any] else { return nil }
+                return ComputerVersion(obj)
+            },
+            sleep: { try? await Task.sleep(for: .seconds($0)) },
+            askedAgain: { self.status = .working("Updating your computer to this version of Rocket. That didn't finish, so Rocket is trying again…") })
+        // The version before this one said it was updated a moment before it started again.
+        if out == .updated { try? await Task.sleep(for: .seconds(2)); try? await waitForHealth() }
+        guard case .stillOlder(let why) = out, app.problem == nil else { return }
+        app.problem = FriendlyError("Rocket's computer couldn't update. It carries on with its older version, and Rocket tries again the next time you open it.",
+                                    action: "OK", detail: why)
     }
 
     // MARK: Building Rocket's E2B templates from the phone

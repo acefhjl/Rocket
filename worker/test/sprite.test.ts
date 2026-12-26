@@ -3,7 +3,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import http from 'node:http'
-import { routeThroughGateway, shapeCatalog, connectorsPrompt, connectorModels, gatewayRoot, detectCustomAI, vilaoModels, MORE_AI, type SpriteConfig } from '../src/sprite.js'
+import { execFileSync } from 'node:child_process'
+import { routeThroughGateway, shapeCatalog, connectorsPrompt, connectorModels, gatewayRoot, detectCustomAI, vilaoModels, MORE_AI, updater, type SpriteConfig } from '../src/sprite.js'
 import { inCallOrder } from '../src/ai/providers.js'
 import { SpritePreviewHost } from '../src/spritePreview.js'
 import { createServer } from '../src/server.js'
@@ -180,5 +181,74 @@ describe("Rocket's computer on Fly.io", () => {
     expect(String(ok.headers['content-disposition'])).toContain('Orbitra.ipa')
     expect((await get('/files/abc')).status).toBe(401)
     srv.server.close()
+  })
+})
+
+describe("Updating Rocket's computer", () => {
+  const commit = 'a'.repeat(40)
+  const dirs: string[] = []
+  afterEach(() => { for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true }) })
+  /** A computer whose update is this script. */
+  const computer = (script: string) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rocket-update-'))
+    dirs.push(dir)
+    fs.mkdirSync(path.join(dir, 'current', 'worker', 'scripts'), { recursive: true })
+    fs.writeFileSync(path.join(dir, 'current', 'worker', 'scripts', 'sprite-update.sh'), script)
+    return { ...cfg, appDir: dir }
+  }
+  const until = async (ok: () => boolean) => { for (let i = 0; i < 200 && !ok(); i++) await new Promise((r) => setTimeout(r, 25)); expect(ok()).toBe(true) }
+
+  it('runs one update at a time and holds the computer awake until it ends', async () => {
+    const c = computer('echo started >> "$ROCKET_APP_DIR/count"; sleep 0.4')
+    const held: boolean[] = []
+    const u = updater(c, (b) => held.push(b))
+    expect(u.state()).toEqual({ state: 'idle' })
+    expect(u.start(commit)).toBe(true)
+    expect(u.start(commit)).toBe(true)
+    expect(u.state()).toEqual({ state: 'running', commit })
+    expect(held).toEqual([true])
+    await until(() => u.state().state === 'idle')
+    expect(held).toEqual([true, false])
+    expect(fs.readFileSync(path.join(c.appDir, 'count'), 'utf8')).toBe('started\n')
+  })
+
+  it('says why an update failed, and can be asked again', async () => {
+    const c = computer('echo "npm: no space left on device"; [ -f "$ROCKET_APP_DIR/second" ] && exit 0; touch "$ROCKET_APP_DIR/second"; exit 1')
+    fs.writeFileSync(path.join(c.appDir, 'update.log'), 'from an earlier update\n')
+    const u = updater(c, () => {})
+    u.start(commit)
+    await until(() => u.state().state === 'failed')
+    expect(u.state()).toEqual({ state: 'failed', commit, error: 'npm: no space left on device' })
+    u.start(commit)
+    await until(() => u.state().state === 'idle')
+  })
+
+  it('stops an update that hangs', async () => {
+    const u = updater(computer('echo fetching; sleep 30'), () => {}, 300)
+    u.start(commit)
+    await until(() => u.state().state === 'failed')
+    expect(u.state()).toMatchObject({ error: 'It took too long and was stopped.\nfetching' })
+  })
+
+  it('refuses anything that is not a commit', () => {
+    const u = updater(computer('exit 0'), () => {})
+    expect(u.start('main; rm -rf /')).toBe(false)
+    expect(u.state()).toEqual({ state: 'idle' })
+  })
+
+  it('tries a download that failed once more, then switches to the new version', () => {
+    const c = computer(fs.readFileSync(new URL('../scripts/sprite-update.sh', import.meta.url), 'utf8'))
+    const bin = path.join(c.appDir, 'bin')
+    fs.mkdirSync(bin)
+    const stub = (name: string, body: string) => fs.writeFileSync(path.join(bin, name), `#!/usr/bin/env bash\necho "${name} $*" >> "$ROCKET_APP_DIR/calls"\n${body}\n`, { mode: 0o755 })
+    stub('git', 'case "$1" in fetch) [ -f "$ROCKET_APP_DIR/once" ] || { touch "$ROCKET_APP_DIR/once"; exit 128; };; checkout) mkdir -p worker;; esac')
+    stub('npm', '[ "$1" = run ] && mkdir -p dist && touch dist/main.js; [ "$NODE_ENV" = development ] || [ "$1" = prune ]')
+    stub('sprite-env', '')
+    fs.rmSync(path.join(c.appDir, 'current'), { recursive: true })
+    execFileSync('bash', [new URL('../scripts/sprite-update.sh', import.meta.url).pathname, commit], { env: { ...process.env, NODE_ENV: 'production', PATH: `${bin}:${process.env.PATH}`, ROCKET_APP_DIR: c.appDir }, stdio: 'pipe' })
+    expect(fs.readFileSync(path.join(c.appDir, 'current', 'COMMIT'), 'utf8').trim()).toBe(commit)
+    const calls = fs.readFileSync(path.join(c.appDir, 'calls'), 'utf8')
+    expect(calls.match(/^git fetch/gm)?.length).toBe(2)
+    expect(calls).toContain('sprite-env services restart rocket')
   })
 })

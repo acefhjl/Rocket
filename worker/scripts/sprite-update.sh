@@ -3,6 +3,8 @@
 # Each commit gets its own folder under releases/, so a failed build never touches the running one.
 set -euo pipefail
 C="$1"; APP="${ROCKET_APP_DIR:-/home/sprite/rocket}"
+# A connection that went quiet (the computer slept in the middle) would wait forever: each step gets a limit and two goes.
+twice() { local s="$1"; shift; timeout -k 5 "$s" "$@" || { echo "again: $1 ${2:-}"; timeout -k 5 "$s" "$@"; }; }
 [[ "$C" =~ ^[0-9a-f]{40}$ ]] || { echo "bad commit"; exit 1; }
 R="$APP/releases/$C"
 echo "$(date -u +%FT%TZ) updating to $C"
@@ -10,11 +12,11 @@ if [ ! -f "$R/COMMIT" ]; then
   rm -rf "$R.tmp"; mkdir -p "$R.tmp"; cd "$R.tmp"
   git init -q
   git remote add origin https://github.com/2c2bhdhw9z-cell/Rocket.git
-  git fetch -q --depth 1 origin "$C"
+  twice 45 git fetch -q --depth 1 origin "$C"
   git checkout -q FETCH_HEAD
   cd worker
   # The service runs with NODE_ENV=production, which would leave out the compiler; the build needs it.
-  NODE_ENV=development npm ci --include=dev --ignore-scripts --no-audit --no-fund --loglevel=error
+  NODE_ENV=development twice 100 npm ci --include=dev --ignore-scripts --no-audit --no-fund --loglevel=error
   NODE_ENV=development npm run build --silent
   [ -f dist/main.js ] || { echo "build made no dist/main.js"; exit 1; }
   npm prune --omit=dev --loglevel=error
