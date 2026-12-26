@@ -39,10 +39,24 @@ public enum ComputerUpdate {
     /// A computer that doesn't say how it's going gets this long after a sleep before it's asked again. Without a sleep
     /// it's never asked again: that would throw away an update that's only slow.
     static let afterSleep = 40.0
-    static let limit = 170.0
+    /// The longest wait without news; an update takes about a minute.
+    static let limit = 120.0
     /// A computer that says it's still working stops by itself after 5 minutes.
     static let runningLimit = 330.0
     static let asks = 3
+    /// After an update that didn't work, the computer is used as it is for this long: no wait each time Rocket opens.
+    static let rest = 3600.0
+
+    /// What to remember about an update that didn't work.
+    public static func failed(_ commit: String, at: Date = Date()) -> String { "\(commit) \(Int(at.timeIntervalSince1970))" }
+
+    /// Whether to update now, given what was remembered.
+    public static func due(_ commit: String, failed: String?, now: Date = Date()) -> Bool {
+        let parts = (failed ?? "").split(separator: " ")
+        guard parts.count == 2, parts[0] == commit, let at = Double(parts[1]) else { return true }
+        let ago = now.timeIntervalSince1970 - at
+        return ago < 0 || ago >= rest
+    }
 
     @MainActor
     public static func run(to commit: String,

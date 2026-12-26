@@ -61,7 +61,7 @@ struct ComputerUpdateTests {
     }
 
     @Test func aQuietComputerIsNotAskedAgainWhileItMayJustBeSlow() async {
-        let c = Computer(takes: [150])
+        let c = Computer(takes: [100])
         #expect(await c.run() == .updated)
         #expect(c.asks == 1)
     }
@@ -83,7 +83,7 @@ struct ComputerUpdateTests {
         let c = Computer(takes: [])
         #expect(await c.run() == .stillOlder(""))
         #expect(c.asks == 1)
-        #expect(c.clock < 180)
+        #expect(c.clock < 125)
     }
 
     @Test func aFailedUpdateSaysWhy() async {
@@ -100,10 +100,21 @@ struct ComputerUpdateTests {
     }
 
     @Test func timeInAnotherAppDoesNotUseUpTheWait() async {
-        let c = Computer(takes: [nil, 60])
+        let c = Computer(takes: [nil, 30])
         c.away = [1, 4, 7]
         #expect(await c.run() == .updated)
         #expect(c.asks == 2)
+    }
+
+    /// The owner closed and reopened Rocket, and waited for the same failing update all over again.
+    @Test func aFailedUpdateIsNotWaitedForEachTimeRocketOpens() {
+        let t = Date(timeIntervalSince1970: 1_800_000_000)
+        let mark = ComputerUpdate.failed("new", at: t)
+        #expect(ComputerUpdate.due("new", failed: nil))
+        #expect(!ComputerUpdate.due("new", failed: mark, now: t.addingTimeInterval(60)))
+        #expect(ComputerUpdate.due("new", failed: mark, now: t.addingTimeInterval(3700)))
+        #expect(ComputerUpdate.due("newer", failed: mark, now: t.addingTimeInterval(60)))
+        #expect(ComputerUpdate.due("new", failed: "nonsense", now: t))
     }
 
     @Test func readsWhatTheComputerSays() {

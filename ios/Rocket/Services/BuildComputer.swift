@@ -276,7 +276,8 @@ final class BuildComputer {
                                     detail: "POST /claim → HTTP \(r.status) \(r.text.prefix(200))")
             }
             // The computer runs exactly the code this app was built from; it updates itself when they differ.
-            if Self.commit.count == 40, let st = try? await call("GET", "/status"), (st["commit"] as? String) != Self.commit {
+            if Self.commit.count == 40, ComputerUpdate.due(Self.commit, failed: UserDefaults.standard.string(forKey: Self.updateFailedKey)),
+               let st = try? await call("GET", "/status"), (st["commit"] as? String) != Self.commit {
                 await updateSprite(app)
             }
             // A restart forgets nothing on the computer, but open each project again so it's surely current.
@@ -295,6 +296,8 @@ final class BuildComputer {
             status = .failed(msg)
         }
     }
+
+    static let updateFailedKey = "bc.updateFailed"
 
     private func updateSprite(_ app: AppModel) async {
         let line = "Updating your computer to this version of Rocket (about a minute)…"
@@ -317,8 +320,10 @@ final class BuildComputer {
             askedAgain: { self.status = .working("Updating your computer to this version of Rocket. That didn't finish, so Rocket is trying again…") })
         // The version before this one said it was updated a moment before it started again.
         if out == .updated { try? await Task.sleep(for: .seconds(2)); try? await waitForHealth() }
-        guard case .stillOlder(let why) = out, app.problem == nil else { return }
-        app.problem = FriendlyError("Rocket's computer couldn't update. It carries on with its older version, and Rocket tries again the next time you open it.",
+        guard case .stillOlder(let why) = out else { return }
+        UserDefaults.standard.set(ComputerUpdate.failed(Self.commit), forKey: Self.updateFailedKey)
+        guard app.problem == nil else { return }
+        app.problem = FriendlyError("Rocket's computer couldn't update. It carries on with its older version, and Rocket tries again later.",
                                     action: "OK", detail: why)
     }
 
