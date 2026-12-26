@@ -127,17 +127,17 @@ function spriteApi(method: string, p: string, body?: unknown): Promise<number> {
   })
 }
 
-/** While a job runs, a 5-minute hold refreshed every minute; released when the last job ends. */
-export function keepAwake() {
+/** While something runs, a 5-minute hold refreshed every minute; released when it ends. */
+export function keepAwake(name = 'rocket-job') {
   let timer: ReturnType<typeof setInterval> | undefined
   const hold = async () => {
-    if ((await spriteApi('PUT', '/v1/tasks/rocket-job', { expire: '5m' })) === 404) await spriteApi('POST', '/v1/tasks', { name: 'rocket-job', expire: '5m' })
+    if ((await spriteApi('PUT', `/v1/tasks/${name}`, { expire: '5m' })) === 404) await spriteApi('POST', '/v1/tasks', { name, expire: '5m' })
   }
   return (busy: boolean) => {
     clearInterval(timer)
     timer = undefined
     if (busy) { void hold(); timer = setInterval(() => void hold(), 60_000) }
-    else void spriteApi('DELETE', '/v1/tasks/rocket-job')
+    else void spriteApi('DELETE', `/v1/tasks/${name}`)
   }
 }
 
@@ -146,14 +146,46 @@ export function runningCommit(cfg: SpriteConfig): string {
   try { return fs.readFileSync(path.join(cfg.appDir, 'current', 'COMMIT'), 'utf8').trim() } catch { return '' }
 }
 
-/** Updates Rocket on this computer to a commit of the public repo, then restarts it (in the background). */
-export function startUpdate(cfg: SpriteConfig, commit: string): boolean {
-  if (!/^[0-9a-f]{40}$/.test(commit)) return false
-  const script = path.join(cfg.appDir, 'current', 'worker', 'scripts', 'sprite-update.sh')
-  const log = fs.openSync(path.join(cfg.appDir, 'update.log'), 'a')
-  const child = spawn('bash', [script, commit], { cwd: cfg.appDir, detached: true, stdio: ['ignore', log, log], env: { ...process.env, ROCKET_APP_DIR: cfg.appDir } })
-  child.unref()
-  return true
+/** How the update to another version is going, for the phone that waits for it. */
+export type UpdateState = { state: 'idle' } | { state: 'running'; commit: string } | { state: 'failed'; commit: string; error: string }
+
+/**
+ * Updates Rocket on this computer to a commit of the public repo, then restarts it (in the background).
+ * One update at a time: a second one would delete the files the first is working on. The computer is held awake
+ * meanwhile, or it would sleep and cut the update off as soon as the owner opens another app.
+ */
+export function updater(cfg: SpriteConfig, awake: (busy: boolean) => void = keepAwake('rocket-update'), limitMs = 5 * 60_000) {
+  let state: UpdateState = { state: 'idle' }
+  const start = (commit: string): boolean => {
+    if (!/^[0-9a-f]{40}$/.test(commit)) return false
+    if (state.state === 'running') return true
+    const script = path.join(cfg.appDir, 'current', 'worker', 'scripts', 'sprite-update.sh')
+    const logFile = path.join(cfg.appDir, 'update.log')
+    const from = fs.existsSync(logFile) ? fs.statSync(logFile).size : 0
+    const log = fs.openSync(logFile, 'a')
+    const child = spawn('bash', [script, commit], { cwd: cfg.appDir, detached: true, stdio: ['ignore', log, log], env: { ...process.env, ROCKET_APP_DIR: cfg.appDir } })
+    fs.closeSync(log)
+    state = { state: 'running', commit }
+    awake(true)
+    let late = false
+    const timer = setTimeout(() => { late = true; try { process.kill(-child.pid!, 'SIGKILL') } catch { /* just ended */ } }, limitMs)
+    const ended = (why?: string) => {
+      if (state.state !== 'running') return
+      clearTimeout(timer)
+      awake(false)
+      state = why === undefined ? { state: 'idle' } : { state: 'failed', commit, error: why }
+    }
+    child.on('error', (e) => ended(e.message))
+    child.on('exit', (code) => ended(code === 0 ? undefined : [late ? 'It took too long and was stopped.' : '', logSince(logFile, from)].filter(Boolean).join('\n')))
+    child.unref()
+    return true
+  }
+  return { start, state: () => state }
+}
+
+/** The end of what an update wrote to its log. */
+function logSince(file: string, from: number): string {
+  try { return fs.readFileSync(file).subarray(from).toString('utf8').trim().split('\n').slice(-12).join('\n').slice(-1500) } catch { return '' }
 }
 
 // ---- Fly connectors: what the owner can connect, and AI providers among them ----
