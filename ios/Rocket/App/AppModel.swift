@@ -962,6 +962,8 @@ final class AppModel {
     // MARK: Quick Build through the build computer (build step 3)
 
     var openedProjects: Set<String> = []
+    /// The AI's work on an update of Rocket's computer that didn't go through.
+    @ObservationIgnored private var repairJob: String?
 
     func sendChat(_ text: String, slug: String, milestoneId: String?, skill: String? = nil, images: [Data] = [], files: [PickedFile] = [], planOnly: Bool? = nil) async {
         var clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1038,7 +1040,10 @@ final class AppModel {
             addBuilder(slug, to: &body)
             Task { await self.nameThings(slug, chat: key) }
             let r = try await bc.call("POST", "/quick-build", body)
-            if let job = r["jobId"] as? String { jobThreads[job] = key; bc.track(job, for: slug) }
+            if let job = r["jobId"] as? String {
+                jobThreads[job] = key; bc.track(job, for: slug)
+                if send.text == ComputerUpdate.repairRequest(BuildComputer.commit) { repairJob = job }
+            }
         } catch {
             show(error)
         }
@@ -1049,6 +1054,13 @@ final class AppModel {
         await buildComputer.setUp(self)
         guard buildComputer.isReady else { return }
         for (slug, send) in pendingSends { await deliver(send, slug: slug) }
+    }
+
+    /// "Fix it" on "Rocket's computer couldn't update": the AI does it in the chat of the app that was open last.
+    func repairComputer() async {
+        let last = UserDefaults.standard.string(forKey: "lastApp")
+        guard let slug = (projects.visible.first { $0.slug == last } ?? projects.visible.first)?.slug else { return }
+        await sendChat(ComputerUpdate.repairRequest(BuildComputer.commit), slug: slug, milestoneId: nil, planOnly: false)
     }
 
     func stopChat(slug: String) async {
@@ -1083,6 +1095,11 @@ final class AppModel {
         if event.plan {
             planReplies.insert(reply.id)
             UserDefaults.standard.set(Array(planReplies.suffix(200)), forKey: "planReplies")
+        }
+        // The AI put the new version in place on the computer: switch to it now.
+        if event.jobId == repairJob {
+            repairJob = nil
+            Task { await self.buildComputer.updateAgain(self) }
         }
         if let n = event.contextTokens { recordContext(key, slug: slug, tokens: n) }
         if let split = event.contextSplit {

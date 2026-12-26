@@ -33,6 +33,28 @@ public enum ComputerUpdate {
         case stillOlder(String)
     }
 
+    /// The action on "couldn't update": the AI on the computer sees what stops the update, and fixes it.
+    public static let repairAction = "Fix it"
+
+    /// What the AI is asked then. It only puts the new version next to the running one (stopping Rocket would stop the
+    /// AI too); the next update finds it ready and switches at once.
+    public static func repairRequest(_ commit: String) -> String {
+        """
+        Rocket couldn't update its own computer. Please fix that now.
+
+        1. Look at the end of /home/sprite/rocket/update.log to see why it failed.
+        2. Run this command:
+
+        ```
+        curl -fsSL https://raw.githubusercontent.com/2c2bhdhw9z-cell/Rocket/\(commit)/worker/scripts/sprite-update.sh -o /tmp/rocket-update.sh && bash /tmp/rocket-update.sh \(commit) prepare
+        ```
+
+        3. If it fails, fix what stopped it on this computer (for example a full disk) and run it again. It worked when it prints "ready".
+
+        Don't stop or restart Rocket and don't change my app: Rocket switches to the new version by itself after your answer. Then tell me in one or two plain sentences what was wrong and whether it worked. Never show keys or sign-ins.
+        """
+    }
+
     static let every = 3.0
     /// A longer gap than this between two looks: Rocket was in the background, and the computer may have slept.
     static let away = 25.0

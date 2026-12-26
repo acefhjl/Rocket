@@ -85,6 +85,9 @@ struct RootView: View {
             if model.problem?.action == FriendlyError.signInAgainAction {
                 Button("Sign in again") { model.signInAgain() }
                 Button("Not now", role: .cancel) { model.problem = nil }
+            } else if model.problem?.action == ComputerUpdate.repairAction {
+                Button(ComputerUpdate.repairAction) { model.problem = nil; Task { await model.repairComputer() } }
+                Button("Not now", role: .cancel) { model.problem = nil }
             } else {
                 Button(model.problem?.action ?? "OK") { model.problem = nil }
             }

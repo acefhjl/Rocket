@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Puts Rocket at one commit of the public repo on its Fly.io computer (a Sprite), then restarts it.
 # Each commit gets its own folder under releases/, so a failed build never touches the running one.
+# With "prepare" as the second word it only puts the new version in place; the next update switches to it at once.
 set -euo pipefail
 C="$1"; APP="${ROCKET_APP_DIR:-/home/sprite/rocket}"
 # A connection that went quiet (the computer slept in the middle) would wait forever: each step gets a limit and two goes.
@@ -9,7 +10,10 @@ twice() { local s="$1"; shift; timeout -k 5 "$s" "$@" || { echo "again: $1 ${2:-
 R="$APP/releases/$C"
 echo "$(date -u +%FT%TZ) updating to $C"
 if [ ! -f "$R/COMMIT" ]; then
-  rm -rf "$R.tmp"; mkdir -p "$R.tmp"; cd "$R.tmp"
+  # Its own folder, so two updates at once never delete each other's files.
+  T="$R.tmp.$$"; trap 'rm -rf "$T"' EXIT; mkdir -p "$T"; cd "$T"
+  # The AI works on this computer too: its own settings for git and npm (or a cache it made as root) must not stop this.
+  export GIT_CONFIG_GLOBAL=/dev/null npm_config_userconfig=/dev/null npm_config_cache="$T/.npm"
   git init -q
   git remote add origin https://github.com/2c2bhdhw9z-cell/Rocket.git
   # Only the folders that run here: the whole repo is over 100 MB, mostly pictures for the app.
@@ -22,12 +26,15 @@ if [ ! -f "$R/COMMIT" ]; then
   NODE_ENV=development npm run build --silent
   [ -f dist/main.js ] || { echo "build made no dist/main.js"; exit 1; }
   npm prune --omit=dev --loglevel=error
-  echo "$C" > "$R.tmp/COMMIT"
-  rm -rf "$R" && mv "$R.tmp" "$R"
+  cd "$APP"; rm -rf "$T/.npm"
+  echo "$C" > "$T/COMMIT"
+  rm -rf "$R" && mv "$T" "$R"
 fi
+if [ "${2:-}" = prepare ]; then echo "$(date -u +%FT%TZ) ready: $C"; exit 0; fi
 ln -sfn "$R" "$APP/current.new" && mv -Tf "$APP/current.new" "$APP/current"
-# Keep the newest three releases.
-ls -1dt "$APP"/releases/*/ 2>/dev/null | tail -n +4 | xargs -r rm -rf
+# Keep the newest three releases, and clear what a cut-off update left behind.
+find "$APP/releases" -maxdepth 1 -name '*.tmp*' -mmin +60 -exec rm -rf {} + 2>/dev/null || true
+ls -1dt "$APP"/releases/*/ 2>/dev/null | grep -v '\.tmp' | tail -n +4 | xargs -r rm -rf
 # The launcher the service runs (made once).
 if [ ! -x "$APP/run.sh" ]; then
   printf '#!/usr/bin/env bash\nexport PORT=8080 NODE_ENV=production\nexec node %s/current/worker/dist/main.js\n' "$APP" > "$APP/run.sh"
