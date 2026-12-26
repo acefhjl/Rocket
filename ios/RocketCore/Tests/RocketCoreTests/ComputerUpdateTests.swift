@@ -12,6 +12,9 @@ private final class Computer {
     var takes: [Double?]
     var speaks: Bool
     var fails: String?
+    /// Looks during which Rocket was in the background for ten minutes.
+    var away: Set<Int> = []
+    private var looks = 0
     private var doneAt: Double?
     private var stopped = true
 
@@ -33,7 +36,7 @@ private final class Computer {
 
     func run() async -> ComputerUpdate.Outcome {
         await ComputerUpdate.run(to: "new", ask: { self.ask() }, status: { self.status() },
-                                 sleep: { self.clock += $0 }, now: { Date(timeIntervalSince1970: self.clock) })
+                                 sleep: { self.looks += 1; self.clock += self.away.contains(self.looks) ? 600 : $0 }, now: { Date(timeIntervalSince1970: self.clock) })
     }
 }
 
@@ -47,13 +50,20 @@ struct ComputerUpdateTests {
         #expect(c.clock < 50)
     }
 
-    /// 26 December: leaving Rocket during the update let the computer sleep, the update never finished, and the chat
-    /// stayed on "Updating your computer" because it was only asked for once.
+    /// 26 December: the chat stayed on "Updating your computer". Leaving Rocket lets the computer sleep, which cuts an
+    /// update off, and it was only asked for once.
     @Test func anUpdateCutOffBySleepIsAskedForAgain() async {
         let c = Computer(takes: [nil, 40])
+        c.away = [3]
         #expect(await c.run() == .updated)
         #expect(c.asks == 2)
-        #expect(c.clock < 130)
+        #expect(c.clock < 600 + 100)
+    }
+
+    @Test func aQuietComputerIsNotAskedAgainWhileItMayJustBeSlow() async {
+        let c = Computer(takes: [150])
+        #expect(await c.run() == .updated)
+        #expect(c.asks == 1)
     }
 
     @Test func aComputerThatSaysNothingIsRunningIsAskedAgainAtOnce() async {
@@ -72,7 +82,7 @@ struct ComputerUpdateTests {
     @Test func theChatNeverWaitsForLong() async {
         let c = Computer(takes: [])
         #expect(await c.run() == .stillOlder(""))
-        #expect(c.asks == 3)
+        #expect(c.asks == 1)
         #expect(c.clock < 180)
     }
 
@@ -90,11 +100,10 @@ struct ComputerUpdateTests {
     }
 
     @Test func timeInAnotherAppDoesNotUseUpTheWait() async {
-        let c = Computer(takes: [nil, nil, 30])
-        // Every look comes ten minutes after the last: Rocket was in the background in between.
-        let out = await ComputerUpdate.run(to: "new", ask: { c.ask() }, status: { c.status() },
-                                           sleep: { _ in c.clock += 600 }, now: { Date(timeIntervalSince1970: c.clock) })
-        #expect(out == .updated)
+        let c = Computer(takes: [nil, 60])
+        c.away = [1, 4, 7]
+        #expect(await c.run() == .updated)
+        #expect(c.asks == 2)
     }
 
     @Test func readsWhatTheComputerSays() {

@@ -22,8 +22,8 @@ public struct ComputerVersion: Equatable, Sendable {
 }
 
 /// Brings Rocket's computer to the version this app was built from. The computer sleeps when nobody is connected (the
-/// owner opens another app), which can cut an update off. So it's asked again when nothing comes of it, and the chat
-/// never waits for long: after that the computer carries on with the version it has.
+/// owner opens another app), which can cut an update off. So it's asked again when that happens, and the chat never
+/// waits for long: after that the computer carries on with the version it has.
 public enum ComputerUpdate {
     public enum Outcome: Equatable, Sendable {
         case updated
@@ -34,8 +34,11 @@ public enum ComputerUpdate {
     }
 
     static let every = 3.0
-    /// A computer that doesn't say how it's going gets this long: an update takes about a minute.
-    static let quiet = 75.0
+    /// A longer gap than this between two looks: Rocket was in the background, and the computer may have slept.
+    static let away = 25.0
+    /// A computer that doesn't say how it's going gets this long after a sleep before it's asked again. Without a sleep
+    /// it's never asked again: that would throw away an update that's only slow.
+    static let afterSleep = 40.0
     static let limit = 170.0
     /// A computer that says it's still working stops by itself after 5 minutes.
     static let runningLimit = 330.0
@@ -49,14 +52,16 @@ public enum ComputerUpdate {
                            now: @MainActor () -> Date = { Date() },
                            askedAgain: @MainActor () -> Void = {}) async -> Outcome {
         do { try await ask() } catch { return .notNow }
-        var asked = 1, since = 0.0, total = 0.0, why = "", running = false
+        var asked = 1, since = 0.0, total = 0.0, why = "", running = false, slept = false
         var last = now()
         while total < (running ? runningLimit : limit) {
             await sleep(every)
             let st = await status()
             // While the app is in the background no time passes for it, so a long gap counts as one look.
-            let step = min(max(now().timeIntervalSince(last), every), 15)
+            let gap = now().timeIntervalSince(last)
             last = now()
+            if gap > away { slept = true; since = 0 }
+            let step = min(max(gap, every), 15)
             since += step; total += step
             // No answer: it's starting again on the new version, or waking up.
             guard let st else { continue }
@@ -66,11 +71,11 @@ public enum ComputerUpdate {
             case .running: running = true; again = false
             case .idle: running = false; again = true
             case .failed(let w): running = false; why = w; again = true
-            case nil: again = since >= quiet
+            case nil: again = slept && since >= afterSleep
             }
             guard again else { continue }
             if asked == asks { break }
-            asked += 1; since = 0
+            asked += 1; since = 0; slept = false
             askedAgain()
             try? await ask()
         }

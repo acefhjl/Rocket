@@ -12,8 +12,10 @@ if [ ! -f "$R/COMMIT" ]; then
   rm -rf "$R.tmp"; mkdir -p "$R.tmp"; cd "$R.tmp"
   git init -q
   git remote add origin https://github.com/2c2bhdhw9z-cell/Rocket.git
-  twice 45 git fetch -q --depth 1 origin "$C"
-  git checkout -q FETCH_HEAD
+  # Only the folders that run here: the whole repo is over 100 MB, mostly pictures for the app.
+  git sparse-checkout set worker skills templates
+  twice 45 git fetch -q --depth 1 --filter=blob:none origin "$C"
+  twice 45 git checkout -q FETCH_HEAD
   cd worker
   # The service runs with NODE_ENV=production, which would leave out the compiler; the build needs it.
   NODE_ENV=development twice 100 npm ci --include=dev --ignore-scripts --no-audit --no-fund --loglevel=error
