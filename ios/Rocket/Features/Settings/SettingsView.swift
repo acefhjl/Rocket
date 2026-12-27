@@ -390,7 +390,7 @@ struct BuildComputerPage: View {
 
     private var version: String {
         guard let c = model.buildComputer.machine?.commit, !c.isEmpty else { return "…" }
-        return c == BuildComputer.commit ? "This version" : String(c.prefix(7))
+        return c == BuildComputer.commit ? "This version" : "An older version"
     }
 }
 

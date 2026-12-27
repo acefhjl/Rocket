@@ -7,7 +7,7 @@ import { git, githubRemote, cloneWithRetry, explainGitFailure } from './git.js'
 import { DataRepo } from './store/dataRepo.js'
 import { quickBuild, history, restoreTo, QUICK_SYSTEM, type QuickBuildInput } from './runner.js'
 import { writeQuickChecklist, runQuickChecklist, readQuickChecklist } from './features/quickChecklist.js'
-import { runTurn, asData, tidyThinking, BASE_RULES, type HarnessEvent, type EventSink, type HMessage, type ModelClient, type ContextSplit, type ImageInput } from './ai/harness.js'
+import { runTurn, asData, tidyThinking, BASE_RULES, type HarnessEvent, type EventSink, type HMessage, type ModelClient, type ContextSplit, type ImageInput, type Note } from './ai/harness.js'
 import { Budget, monthKey, type Price, type Usage } from './ai/spending.js'
 import { aiSdkClient, ONEPROVIDER_ANTHROPIC, type Connection, type Effort, effortFor, classifyProviderError, describeServiceFailure, keyRefusedAtFly, withIdentity, PLAIN_PROBLEM, isCertificateError, CERTIFICATE_PROBLEM } from './ai/providers.js'
 import { withOwnerLanguage, cleanLanguage } from './ai/language.js'
@@ -95,6 +95,19 @@ export async function saveChatFiles(dir: string, files: { name: string; bytes: B
   return `(Attached ${files.length} file${files.length > 1 ? 's' : ''}, saved in the project but not committed:\n${lines.join('\n')}\nRead them with your file tools; copy anything the app needs into the project.)`
 }
 
+/** Photos sent in the chat are also files in the project, so the AI can use them (a logo, a screenshot to match). Returns the note for the AI. */
+async function saveChatPhotos(dir: string, images: { mime: string; b64: string }[]): Promise<string> {
+  const folder = path.join(dir, '.rocket', 'attachments')
+  await fs.mkdir(folder, { recursive: true })
+  const names: string[] = [], at = Date.now()
+  for (const im of images) {
+    const name = `${at}-${names.length + 1}.${im.mime === 'image/png' ? 'png' : 'jpg'}`
+    await fs.writeFile(path.join(folder, name), Buffer.from(im.b64, 'base64'))
+    names.push(`.rocket/attachments/${name}`)
+  }
+  return `(Attached ${names.length} photo${names.length > 1 ? 's' : ''}, also saved in the project at: ${names.join(', ')})`
+}
+
 function cleanImages(raw: unknown): { mime: string; b64: string }[] | null {
   if (raw === undefined || raw === null) return []
   if (!Array.isArray(raw) || raw.length > 6) return null
@@ -180,7 +193,7 @@ interface Waiting { requestId: string; actionHash: string; expiresAt: number; ac
 export type JobStep = { kind: 'thought'; text: string } | { kind: 'tool'; name: string; ok: boolean; target?: string; input?: string; output?: string } | { kind: 'note'; text: string }
 /** A file the AI sent the owner in the chat (kept on this computer under files/<id>/<name>). */
 export interface SentFile { id: string; name: string; size: number }
-interface RunningJob { /** What it's working on, in a few words. */ title?: string; files?: SentFile[]; id: string; slug: string; kind: string; status: string; result?: string; waiting?: Waiting; contextTokens?: number; inbox?: string[]; threadId?: string; text?: string; commitSha?: string; costUsd?: number; error?: string; stop?: boolean; steps?: JobStep[]; startedAt?: number; stepChars?: number; workedMs?: number; split?: ContextSplit }
+interface RunningJob { /** What it's working on, in a few words. */ title?: string; files?: SentFile[]; id: string; slug: string; kind: string; status: string; result?: string; waiting?: Waiting; contextTokens?: number; inbox?: Note[]; threadId?: string; text?: string; commitSha?: string; costUsd?: number; error?: string; stop?: boolean; steps?: JobStep[]; startedAt?: number; stepChars?: number; workedMs?: number; split?: ContextSplit }
 
 const MAX_STEPS = 400
 /** Thinking kept per reply in rocket-data (the live list on the phone shows all of it). */
@@ -1172,13 +1185,16 @@ export function createApp(d: AppDeps): Handlers & { jobs: Map<string, RunningJob
       if (method === 'POST' && p === '/data/open') {
         if (!OWNER.test(b.owner ?? '')) return { status: 400, body: { error: 'bad owner' } }
         if (b.login !== undefined && !OWNER.test(b.login ?? '')) return { status: 400, body: { error: 'bad login' } }
+        const same = ownerLogin.toLowerCase() === b.owner.toLowerCase()
         ownerLogin = b.owner
         siteLogin = b.login ?? b.owner
         const dir = dataDir
         // The copy here still works when GitHub can't be reached, but the phone says so: nothing new is being saved there.
         let problem: { problem: string; denied: boolean } | undefined
         try {
-          await fs.access(path.join(dir, '.git')); await pointAt(dir, remote(b.owner, 'rocket-data')); data = new DataRepo(dir, undefined, opt)
+          await fs.access(path.join(dir, '.git')); await pointAt(dir, remote(b.owner, 'rocket-data'))
+          // The phone does this at every reconnect, also while the AI works: what isn't saved yet stays with the one that's open.
+          data = data && same ? data : new DataRepo(dir, undefined, opt)
           const e = await data.refresh()
           if (e) { const g = explainGitFailure(String((e as any).stderr ?? e.message), 'your rocket-data repository'); problem = { problem: g.friendly, denied: g.httpStatus === 404 } }
         } catch { data = await DataRepo.clone(remote(b.owner, 'rocket-data'), dir, opt) }
@@ -1523,19 +1539,13 @@ export function createApp(d: AppDeps): Handlers & { jobs: Map<string, RunningJob
         const id = startJob(b.slug, 'quick', b, async (c) => {
           const ownerId = await recordMessage(threadId, { id: b.messageId, parentId: b.parentId, role: 'owner', provenance: 'owner', text: b.message })
           if (images.length) {
-            // Also saved in the project so the AI can use them as files (a logo, a screenshot to match).
-            const dir = path.join(projectDir(b.slug), '.rocket', 'attachments')
-            await fs.mkdir(dir, { recursive: true })
-            const names: string[] = []
-            for (const im of images) {
-              const name = `${Date.now()}-${names.length + 1}.${im.mime === 'image/png' ? 'png' : 'jpg'}`
-              await fs.writeFile(path.join(dir, name), Buffer.from(im.b64, 'base64'))
-              names.push(`.rocket/attachments/${name}`)
-            }
-            b.message = `${b.message}\n\n(Attached ${names.length} photo${names.length > 1 ? 's' : ''}, also saved in the project at: ${names.join(', ')})`
+            b.message = `${b.message}\n\n${await saveChatPhotos(projectDir(b.slug), images)}`
             b.images = images
           }
           if (files.length) b.message = `${b.message}\n\n${await saveChatFiles(projectDir(b.slug), files)}`
+          // An edited message whose photos or files the phone doesn't have any more.
+          const earlier = (Array.isArray(b.earlier) ? b.earlier : []).filter((x: unknown) => typeof x === 'string').slice(0, 10).map((x: string) => x.replace(/\s+/g, ' ').slice(0, 120))
+          if (earlier.length) b.message = `${b.message}\n\n(Sent with this message before: ${earlier.join(', ')}. Still in the project: photos in .rocket/attachments, files in .rocket/files.)`
           const ms = b.milestoneId ? (await roadmapOf(b.slug)).milestones.find((x) => x.id === b.milestoneId) : undefined
           const fork = await forkOf(b.slug, threadId)
           const r = await buildTurn({ ...b, fork, history: cleanHistory(b.history), ownerMessage: original }, c, ms && !fork ? milestoneBrief(ms) : undefined)
@@ -2098,8 +2108,16 @@ export function createApp(d: AppDeps): Handlers & { jobs: Map<string, RunningJob
         const j = jobs.get(m[1])
         const text = typeof b.text === 'string' ? b.text.trim().slice(0, 20_000) : ''
         if (!text) return { status: 400, body: { error: 'bad request' } }
-        if (!j || j.status === 'done' || j.status === 'failed' || j.stop) return { status: 409, body: { error: 'That run has finished. Send it as a new message.' } }
-        ;(j.inbox ??= []).push(text)
+        const images = cleanImages(b.images)
+        if (images === null) return { status: 400, body: { error: 'Attach up to 6 photos, each under 5 MB.' } }
+        const files = cleanFiles(b.files)
+        if (files === null) return { status: 400, body: { error: 'Send up to 10 files, 40 MB in all.' } }
+        const over = () => !j || j.status === 'done' || j.status === 'failed' || j.stop
+        const late = { status: 409, body: { error: 'That run has finished. Send it as a new message.' } }
+        if (!j || over()) return late
+        const notes = [images.length ? await saveChatPhotos(projectDir(j.slug), images) : '', files.length ? await saveChatFiles(projectDir(j.slug), files) : ''].filter(Boolean)
+        if (over()) return late
+        ;(j.inbox ??= []).push({ text: [text, ...notes].join('\n\n'), said: text, ...(images.length ? { images } : {}) })
         titleRun(j, text)
         const thread = ID.test(b.threadId ?? '') ? b.threadId : j.threadId ?? j.slug
         await recordMessage(thread, { id: b.messageId, role: 'owner', provenance: 'owner', text: `Steering: ${text}` }).catch(() => undefined)

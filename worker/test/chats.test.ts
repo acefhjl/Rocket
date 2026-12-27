@@ -1,3 +1,5 @@
+import fs from 'node:fs'
+import path from 'node:path'
 import { describe, it, expect } from 'vitest'
 import { execFileSync } from 'node:child_process'
 import { startApp, scripted, money, show, env } from './helpers.js'
@@ -109,6 +111,37 @@ describe('chats', () => {
     expect(show(t.dataBare, 'HEAD:threads/demo/1.jsonl')).toMatch(/Steering: make it blue/)
     const late = await t.call('POST', `/jobs/${q.body.jobId}/steer`, { text: 'too late' })
     expect(late.status).toBe(409)
+    t.close()
+  })
+
+  it('a photo and a file sent along the way reach it too (they were dropped without a word)', async () => {
+    let release: () => void = () => {}
+    const gate = new Promise<void>((r) => { release = r })
+    const seen: any[][] = []
+    const t = await startApp({ model: () => ({
+      id: 'fake', price: { input: 3, output: 15 }, contextWindow: 200_000,
+      async step(input: any) {
+        seen.push(JSON.parse(JSON.stringify(input.messages)))
+        if (seen.length === 1) { await gate; return { text: '', toolCalls: [{ id: 'c1', name: 'list_files', input: {} }], usage: { input: 10, output: 1, cacheRead: 0, cacheWrite: 0 }, finish: 'tool_calls' } }
+        return { text: 'Matches your picture.', toolCalls: [], usage: { input: 10, output: 1, cacheRead: 0, cacheWrite: 0 }, finish: 'stop' }
+      },
+    }) as any })
+    const b64 = (x: string) => Buffer.from(x).toString('base64')
+    const q = await t.call('POST', '/quick-build', { slug: 'demo', threadId: 'demo', message: 'make a button', ...money })
+    for (let k = 0; k < 100 && !seen.length; k++) await new Promise((r) => setTimeout(r, 10))
+    expect((await t.call('POST', `/jobs/${q.body.jobId}/steer`, { text: 'like this', threadId: 'demo', images: [{ mime: 'text/plain', b64: 'x' }] })).status).toBe(400)
+    const s = await t.call('POST', `/jobs/${q.body.jobId}/steer`, { text: 'like this', threadId: 'demo', images: [{ mime: 'image/jpeg', b64: b64('pic') }], files: [{ name: 'colors.txt', b64: b64('red') }] })
+    expect(s.status).toBe(200)
+    release()
+    expect((await t.waitFor(q.body.jobId)).type).toBe('done')
+    const told = seen[1].find((m) => /like this/.test(m.text ?? ''))
+    expect(told.images).toEqual([{ mime: 'image/jpeg', b64: b64('pic') }])
+    const at = /\.rocket\/attachments\/[\w.-]+\.jpg/.exec(told.text)![0]
+    expect(fs.readFileSync(path.join(t.root, 'bc', 'projects', 'demo', at), 'utf8')).toBe('pic')
+    expect(fs.readFileSync(path.join(t.root, 'bc', 'projects', 'demo', '.rocket/files/colors.txt'), 'utf8')).toBe('red')
+    expect(told.text).toContain('.rocket/files/colors.txt')
+    // The chat keeps the owner's own words, without the notes for the AI.
+    expect(show(t.dataBare, 'HEAD:threads/demo/1.jsonl')).toContain('"Steering: like this"')
     t.close()
   })
 })

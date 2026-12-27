@@ -198,6 +198,21 @@ describe('what the AI remembers between messages', () => {
     expect(continued([owner('go'), ai('a')], ['go'], [owner('go'), ai('a'), owner('go'), ai('b')])).toEqual([owner('go'), ai('a'), owner('go'), ai('b')])
   })
 
+  it('goes back to before a message sent while it worked, when the owner edits that one', () => {
+    const owner = (text: string) => ({ role: 'user' as const, provenance: 'owner' as const, text })
+    const ai = (text: string) => ({ role: 'assistant' as const, text })
+    const along = (text: string) => owner(`The owner adds, while you work (steering; follow it from here on): ${text}`)
+    const saved = [owner('one'), ai('read a lot'), along('in red'), ai('red'), along('in blue\n\n(Attached 1 photo)'), ai('blue')]
+    const cut = continued(saved, ['one'], [owner('one'), owner('Steering: in red')])!
+    expect(cut.slice(0, 4)).toEqual(saved.slice(0, 4))
+    expect(JSON.stringify(cut)).not.toContain('blue')
+    expect(cut.at(-1)!.role).toBe('assistant')
+    // Nothing taken back: all of it stays.
+    expect(continued(saved, ['one'], [owner('one'), owner('Steering: in red'), owner('Steering: in blue\n📎 1 photo'), ai('blue')])).toEqual(saved)
+    // One this computer never got (it was stopped first) isn't a sign that anything was taken back.
+    expect(continued(saved, ['one'], [owner('one'), owner('Steering: in red'), owner('Steering: in blue'), owner('Steering: stop'), ai('blue')])).toEqual(saved)
+  })
+
   it('starts from the chat text again after the first message was edited', async () => {
     const m = await twoTurns(ask('one', []), [])
     expect(m.map((x) => x.text)).toEqual(['and now?'])

@@ -174,6 +174,8 @@ final class BuildComputer {
     /// Failures stay on `status`, which the chat shows with a Try again button.
     func ensureReady(_ app: AppModel) async -> Bool {
         if app.demo { return false }
+        // It was busy when this version of Rocket asked it to update: now it's free, so first the update.
+        if isReady, updateWaiting, runningJob.isEmpty { await setUp(app) }
         if isReady { return true }
         if case .working = status {
             while case .working = status { try? await Task.sleep(for: .milliseconds(400)) }
@@ -280,6 +282,7 @@ final class BuildComputer {
                                     detail: "POST /claim → HTTP \(r.status) \(r.text.prefix(200))")
             }
             // The computer runs exactly the code this app was built from; it updates itself when they differ.
+            updateWaiting = false
             if Self.commit.count == 40, ComputerUpdate.due(Self.commit, failed: UserDefaults.standard.string(forKey: Self.updateFailedKey)),
                let st = try? await call("GET", "/status"), (st["commit"] as? String) != Self.commit {
                 await updateSprite(app)
@@ -302,6 +305,9 @@ final class BuildComputer {
     }
 
     static let updateFailedKey = "bc.updateFailed"
+    /// The computer still runs an older version because it was working when it was asked to update. It was only asked when
+    /// Rocket opened, so it could stay on the old one all evening (27 Dec); now it's asked again as soon as it's free.
+    private(set) var updateWaiting = false
 
     /// Asks for the update again right away, for example when the AI has fixed what stopped it.
     func updateAgain(_ app: AppModel) async {
@@ -330,6 +336,7 @@ final class BuildComputer {
             askedAgain: { self.status = .working("Updating your computer to this version of Rocket. That didn't finish, so Rocket is trying again…") })
         // The version before this one said it was updated a moment before it started again.
         if out == .updated { try? await Task.sleep(for: .seconds(2)); try? await waitForHealth() }
+        updateWaiting = out == .notNow
         guard case .stillOlder(let why) = out else { return }
         UserDefaults.standard.set(ComputerUpdate.failed(Self.commit), forKey: Self.updateFailedKey)
         guard app.problem == nil else { return }
@@ -781,6 +788,7 @@ final class BuildComputer {
             if status == "done" { obj["status"] = r["result"] } else { obj["message"] = r["error"] as? String ?? "That didn't work." }
             if let d = try? JSONSerialization.data(withJSONObject: obj), let s = String(data: d, encoding: .utf8) { handle(s, app) }
         }
+        app.sendLeftWaiting()
     }
 
     /// The live list for a running job, rebuilt from the job's own step record (questions waiting for you stay).
@@ -898,6 +906,7 @@ final class BuildComputer {
             app.recordRunTools(job: jobId, tools: jobTools.removeValue(forKey: jobId) ?? [])
             app.finishChat(slug: slug, event: ev)
             app.notifyIfAway(slug: slug, job: jobId, done: true, text: ev.text)
+            if updateWaiting { Task { await self.ensureReady(app) } }
         case "step":
             let n = obj["n"] as? Int
             let task = obj["task"] as? String ?? "a step"
@@ -910,6 +919,7 @@ final class BuildComputer {
             worked(&ev, obj)
             app.finishChat(slug: slug, event: ev)
             app.notifyIfAway(slug: slug, job: jobId, done: false, text: ev.text)
+            if updateWaiting { Task { await self.ensureReady(app) } }
         case "context":
             if let n = obj["tokens"] as? Int { app.recordContext((obj["threadId"] as? String) ?? app.chatKey(slug), slug: slug, tokens: n) }
             return

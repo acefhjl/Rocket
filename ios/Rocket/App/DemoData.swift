@@ -100,6 +100,19 @@ extension AppModel {
                 ChatMessage(threadId: "club-scores", parentId: nil, role: .owner, provenance: .owner, text: "Build the player stats next."),
             ]
         }
+        // A message with a photo that Rocket is working on: it can be edited meanwhile.
+        if ["workspace-edit", "workspace-editing"].contains(LaunchOptions.screen ?? ""),
+           let table = DemoData.canvas.items.first(where: { $0.id == "demo-table" }), let shot = DemoData.canvasPicture(table) {
+            buildComputer.runningJob["club-scores"] = "demo-job"
+            buildComputer.jobTitles["demo-job"] = "Match the league table"
+            buildComputer.events["club-scores"] = [WorkerEvent(type: "text", text: "Looking at your picture", jobId: "demo-job")]
+            threads["club-scores"] = [
+                ChatMessage(threadId: "club-scores", parentId: nil, role: .owner, provenance: .owner, text: "Add a league table"),
+                ChatMessage(threadId: "club-scores", parentId: nil, role: .assistant, provenance: .agent, text: "The league table is on the first screen now, under the scoreboard.", workedMs: 95_000, title: "Add a league table"),
+                ChatMessage(id: "demo-edit", threadId: "club-scores", parentId: nil, role: .owner, provenance: .owner, text: "Make the table match this\n📎 1 photo"),
+            ]
+            SentPhotos.hold([shot], for: "demo-edit")
+        }
         if LaunchOptions.screen == "workspace-ready" {
             threads["club-scores"]! += [
                 ChatMessage(threadId: "club-scores", parentId: nil, role: .owner, provenance: .owner, text: "Build the player stats next."),

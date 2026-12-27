@@ -92,7 +92,7 @@ export function continued(saved: HMessage[], owners: string[], phone: HMessage[]
     const a = was.slice(Math.max(0, i - 20), i), b = now.slice(Math.max(0, j - 20), j)
     return a.length > 0 && a.length === b.length && a.every((t, k) => t === b[k])
   }
-  for (let j = now.length; j > 0; j--) if (same(was.length, j)) return at[j] === undefined ? saved : [...saved, ...phone.slice(at[j])]
+  for (let j = now.length; j > 0; j--) if (same(was.length, j)) return at[j] === undefined ? beforeTakenBack(saved, phone.slice(at[j - 1])) : [...saved, ...phone.slice(at[j])]
   const mine = saved.flatMap((m, i) => (isOwner(m) ? [i] : []))
   for (let back = 1; back < was.length; back++) {
     if (!same(was.length - back, now.length)) continue
@@ -101,6 +101,23 @@ export function continued(saved: HMessage[], owners: string[], phone: HMessage[]
     return first ? saved.slice(0, first) : undefined
   }
   return undefined
+}
+
+/**
+ * The latest message is still there, but one the owner sent while the AI worked on it was edited: back to before that one.
+ * `phone`: the chat from the latest message on.
+ */
+function beforeTakenBack(saved: HMessage[], phone: HMessage[]): HMessage[] {
+  const words = (text: string) => plainWords(text.slice(text.indexOf(': ') + 2)).split('\n\n(Attached ')[0].trim()
+  const left = phone.filter((m) => m.role === 'user' && isSteering(m.text)).map((m) => words((m as { text: string }).text))
+  for (let i = saved.findLastIndex(isOwner) + 1; i < saved.length; i++) {
+    const m = saved[i]
+    if (m.role !== 'user' || m.provenance !== 'owner' || !isSteering(m.text)) continue
+    const k = left.indexOf(words(m.text))
+    if (k < 0) return endedEarly(saved.slice(0, i))
+    left.splice(0, k + 1)
+  }
+  return saved
 }
 
 /** The history of a reply that was stopped or failed, as a chat an AI service accepts: every tool call has a result, and it ends with a reply. */

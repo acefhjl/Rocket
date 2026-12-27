@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { git } from './git.js'
-import { runTurn, type HMessage, type ModelClient, type HarnessEvent, type EventSink, type TurnResult, type ImageInput, type ExecuteResult } from './ai/harness.js'
+import { runTurn, type HMessage, type ModelClient, type HarnessEvent, type EventSink, type TurnResult, type ImageInput, type ExecuteResult, type Note } from './ai/harness.js'
 import { FileTools, toolsFor, checkCommand, AGENT_TOOL, type ToolSpec } from './ai/tools.js'
 import { Budget } from './ai/spending.js'
 import { firstSentence, versionLabel } from './features/naming.js'
@@ -44,7 +44,7 @@ export interface QuickBuildInput {
   /** The bash-first tools (bash, write_file, edit_file): files and commands are on the same computer. */
   bashTools?: boolean
   /** Steering messages for this run (see TurnOptions.inbox). */
-  inbox?: () => string[]
+  inbox?: () => Note[]
   /** See TurnOptions.onHistory. */
   onHistory?: (h: HMessage[]) => void
 }

@@ -187,7 +187,10 @@ final class AppModel {
     /// Replies written in Plan Mode (see `isPlan`).
     var planReplies: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "planReplies") ?? []).union(LaunchOptions.screen == "workspace-plan" ? ["demo-talk", "demo-plan"] : [])
     /// Messages waiting for the running job to finish (Queue, Stop & send), per project.
-    var queuedChats: [String: [QueuedChat]] = LaunchOptions.screen == "workspace-steer" ? ["club-scores": [QueuedChat(text: "Then add a dark mode")]] : [:]
+    var queuedChats: [String: [QueuedChat]] = LaunchOptions.screen == "workspace-steer" ? ["club-scores": [QueuedChat(text: "Then add a dark mode")]] : [:] {
+        didSet { keepWaiting() }
+    }
+    @ObservationIgnored var sendingWaiting: Set<String> = []
     /// Replies that are a failure line (they get Try again).
     var failedReplies: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "failedReplies") ?? []).union(LaunchOptions.screen == "workspace-chat-tools" ? ["demo-failed"] : [])
     /// Replies that saved a checkpoint but didn't make a new version of the app (a clone, an import, a plain answer).
@@ -208,7 +211,8 @@ final class AppModel {
         }
     }()
     var jobTick: [String: Int] = [:]             // bumps when a job in that project finishes
-    var pendingSends: [String: PendingSend] = [:]
+    var pendingSends: [String: PendingSend] = [:] { didSet { if pendingSends != oldValue { keepWaiting() } } }
+    private func keepWaiting() { if !demo { WaitingChats(queued: queuedChats, unsent: pendingSends).save() } }
     var dataLayouts: [String: DataLayout] = [:]
     var supabaseProject: SupabaseProject?
     var supabaseUsage: SupabaseUsage?
@@ -965,28 +969,27 @@ final class AppModel {
     /// The AI's work on an update of Rocket's computer that didn't go through.
     @ObservationIgnored private var repairJob: String?
 
-    func sendChat(_ text: String, slug: String, milestoneId: String?, skill: String? = nil, images: [Data] = [], files: [PickedFile] = [], planOnly: Bool? = nil) async {
+    /// `earlier`: went along with it before and isn't on this phone any more. `chat`: another chat than the one on screen.
+    func sendChat(_ text: String, slug: String, milestoneId: String?, skill: String? = nil, images: [Data] = [], files: [PickedFile] = [],
+                  earlier: [String] = [], planOnly: Bool? = nil, chat: String? = nil) async {
         var clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if clean.isEmpty, !images.isEmpty || !files.isEmpty {
-            clean = files.isEmpty ? (images.count == 1 ? "(photo)" : "(\(images.count) photos)") : "(\(files.map(\.name).joined(separator: ", ")))"
-        }
+        let names = files.map(\.name)
+        if clean.isEmpty, !images.isEmpty || !files.isEmpty || !earlier.isEmpty { clean = OwnerWords.standIn(photos: images.count, files: names, earlier: earlier) }
         guard !clean.isEmpty, projects.projects.contains(where: { $0.slug == slug }) else { return }
+        if let chat, deletedChatIds.contains(chat) { return }
         // The chat on screen was deleted: start a brand-new one instead of writing into the deleted thread.
-        if deletedChatIds.contains(chatKey(slug)) { _ = startFreshChat(slug) }
-        let key = chatKey(slug)
-        var shown = clean
-        if !images.isEmpty { shown += "\n📎 \(images.count) photo\(images.count == 1 ? "" : "s")" }
-        for f in files { shown += "\n📎 \(f.name)" }
-        let mine = addLocalMessage(shown, to: slug)
-        if !images.isEmpty { await SentPhotos.keep(images, for: mine.id) }
+        if chat == nil, deletedChatIds.contains(chatKey(slug)) { _ = startFreshChat(slug) }
+        let key = chat ?? chatKey(slug)
+        let mine = addLocalMessage(OwnerWords.shown(clean, photos: images.count, files: names, earlier: earlier), to: slug, thread: key)
+        await SentPhotos.keep(images, files, for: mine.id)
         if demo { return }
-        await deliver(PendingSend(text: clean, milestoneId: currentChat(slug)?.isFork == true ? nil : milestoneId, skill: skill, images: images, files: files,
-                                  threadId: key, messageId: mine.id, parentId: mine.parentId, planOnly: planOnly ?? (planMode[slug] == true)), slug: slug)
+        await deliver(PendingSend(text: clean, milestoneId: self.chat(slug, key)?.isFork == true ? nil : milestoneId, skill: skill, images: images, files: files,
+                                  earlier: earlier, threadId: key, messageId: mine.id, parentId: mine.parentId, planOnly: planOnly ?? (planMode[slug] == true)), slug: slug)
     }
 
     /// A request waiting for the build computer; sent as soon as it's up (no setup steps for the owner).
-    struct PendingSend: Equatable {
-        var text: String; var milestoneId: String?; var skill: String?; var images: [Data] = []; var files: [PickedFile] = []
+    struct PendingSend: Equatable, Codable {
+        var text: String; var milestoneId: String?; var skill: String?; var images: [Data] = []; var files: [PickedFile] = []; var earlier: [String] = []
         var threadId: String? = nil; var messageId: String? = nil; var parentId: String? = nil
         var planOnly = false
     }
@@ -999,7 +1002,7 @@ final class AppModel {
         pendingSends[slug] = nil
         let key = send.threadId ?? chatKey(slug)
         var prior = ChatContext.visible(threads[key] ?? [], chat: chats(slug).first { $0.id == key })
-        if prior.last?.role == .owner, prior.last?.text.hasPrefix(SecretScrubber.scrub(send.text)) == true { prior.removeLast() }
+        if let last = prior.last, last.role == .owner, last.id == send.messageId || last.text.hasPrefix(SecretScrubber.scrub(send.text)) { prior.removeLast() }
         // The whole chat goes; the build computer sums up older turns itself when they near the
         // model's window. Only a byte budget (under its 5 MB request limit, leaving room for
         // pictures) drops the oldest turns of a very long chat.
@@ -1035,8 +1038,8 @@ final class AppModel {
             if let m = send.milestoneId { body["milestoneId"] = m }
             if let s = send.skill { body["skill"] = s }
             if send.planOnly { body["planOnly"] = true }
-            if !send.images.isEmpty { body["images"] = send.images.map { ["mime": "image/jpeg", "b64": $0.base64EncodedString()] } }
-            if !send.files.isEmpty { body["files"] = send.files.map { ["name": $0.name, "b64": $0.data.base64EncodedString()] } }
+            body.attach(send.images, send.files)
+            if !send.earlier.isEmpty { body["earlier"] = send.earlier }
             addBuilder(slug, to: &body)
             Task { await self.nameThings(slug, chat: key) }
             let r = try await bc.call("POST", "/quick-build", body)
@@ -1053,7 +1056,7 @@ final class AppModel {
     func retryBuildComputer() async {
         await buildComputer.setUp(self)
         guard buildComputer.isReady else { return }
-        for (slug, send) in pendingSends { await deliver(send, slug: slug) }
+        sendLeftWaiting()
     }
 
     /// "Fix it" on "Rocket's computer couldn't update": the AI does it in the chat of the app that was open last.
@@ -1106,12 +1109,8 @@ final class AppModel {
             contextSplits[key] = split
             UserDefaults.standard.set(contextSplits, forKey: "contextSplits")
         }
-        // Queue / Stop & send: the next waiting message goes now.
-        if var q = queuedChats[slug], !q.isEmpty {
-            let next = q.removeFirst()
-            queuedChats[slug] = q
-            Task { await self.sendChat(next.text, slug: slug, milestoneId: self.currentChat(slug)?.milestoneId, images: next.images, files: next.files) }
-        }
+        // Queue / Stop & send / an edited message: the next one waiting goes now.
+        sendNextWaiting(slug)
         // Compacts on its own at 80% of the model's window.
         if key == chatKey(slug), contextFraction(slug) >= ChatContext.autoCompactAt, canCompact(slug) {
             Task { await self.compactChat(slug) }
@@ -1240,6 +1239,7 @@ final class AppModel {
     /// Chats and running jobs leave this phone: memory first, because changing them schedules a save.
     func forgetChats() {
         threads = [:]; chatLists = [:]; activeChat = [:]; jobThreads = [:]
+        queuedChats = [:]; pendingSends = [:]
         buildComputer.forgetRunning()
         ChatStore.shared.clear()
     }
@@ -1260,6 +1260,8 @@ final class AppModel {
         if !demo, let snap = ChatStore.shared.load() {
             threads = snap.threads
             activeChat = snap.activeChat
+            let waiting = WaitingChats.load()
+            queuedChats = waiting.queued; pendingSends = waiting.unsent
         }
         // After the projects are read, so the Lock Screen card has the project's name.
         defer {

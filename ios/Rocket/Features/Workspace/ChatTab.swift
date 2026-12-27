@@ -13,8 +13,11 @@ struct ChatTab: View {
     @State private var attachments: [Attachment] = []
     @State private var skill: String?
     @State private var goBackTo: ChatMessage?
-    /// Edit: the message being rewritten (sent in its place).
+    /// Edit: the message being rewritten (sent in its place), what went with it that isn't on this phone any more, and
+    /// what was in the message box before.
     @State private var editing: ChatMessage?
+    @State private var earlier: [String] = []
+    @State private var before: (draft: String, attachments: [Attachment])?
     @State private var warnDismissed: Set<String> = []
     @State private var nearBottom = true
     @State private var showScrollDown = false
@@ -76,7 +79,7 @@ struct ChatTab: View {
         }
         .safeAreaBar(edge: .bottom, spacing: 0) { dock.environment(\.colorScheme, scheme) }
         .alert("Rocket is still working", isPresented: $choosingSend) {
-            Button("Tell it now") { send { text, _, _ in await model.steer(slug, text: text) } }
+            Button("Tell it now") { send { text, photos, files in await model.steer(slug, text: text, images: photos, files: files) } }
             Button("Send when it's done") { send { text, photos, files in model.queueChat(slug, text: text, images: photos, files: files) } }
             Button("Stop it and send", role: .destructive) { send { text, photos, files in await model.stopAndSend(slug, text: text, images: photos, files: files) } }
             Button("Cancel", role: .cancel) {}
@@ -114,6 +117,12 @@ struct ChatTab: View {
                     return Attachment(jpeg: img.jpegData(compressionQuality: 0.8) ?? Data(), thumb: img)
                 }
             }
+        }
+        .task {
+            // For the pictures of every screen.
+            guard model.demo, LaunchOptions.screen == "workspace-editing" else { return }
+            try? await Task.sleep(for: .seconds(1))
+            if let m = model.visibleThread(slug).last(where: { $0.role == .owner }) { edit(m) }
         }
         .task {
             await model.loadThread(slug)
@@ -173,7 +182,7 @@ struct ChatTab: View {
                 SignInEndedCard()
             } else {
                 Composer(draft: $draft, attachments: $attachments, placeholder: model.planMode[slug] == true ? "Plan a change" : "Ask for a change",
-                         canSend: !draft.hasPrefix("/"), slug: slug,
+                         canSend: !draft.hasPrefix("/"), slug: slug, writing: editing?.id,
                          stop: idle ? nil : { Task { await model.stopChat(slug: slug) } }, send: submit)
             }
         }
@@ -196,6 +205,10 @@ struct ChatTab: View {
                     .accessibilityIdentifier("contextWarning")
             }
             if model.liveStopped[slug] != nil { LiveStoppedNote(slug: slug) }
+            if model.buildComputer.updateWaiting, !idle {
+                DockNote(ic: "computer", text: "Rocket’s computer is still on the older version. It updates when this is done.")
+                    .accessibilityIdentifier("updateWaiting")
+            }
             if model.limitPaused[slug] != nil {
                 DockNote(ic: "pause", text: "Paused at the spending limit for this run", color: .need, action: "Carry on", run: { Task { await model.carryOnAfterLimit(slug) } })
                     .accessibilityIdentifier("carryOn")
@@ -205,7 +218,10 @@ struct ChatTab: View {
             }
             if let milestone { DockNote(ic: "plan", text: "About: \(milestone.title)", hideLabel: "Not about this step", hide: { openMilestoneId = nil }) }
             if let skill { DockNote(ic: "skill", text: "Using \(skill)", hideLabel: "Stop using \(skill)", hide: { self.skill = nil }) }
-            if editing != nil { DockNote(ic: "pencil", text: "Editing your message", hideLabel: "Stop editing", hide: { editing = nil; draft = "" }) }
+            if editing != nil {
+                DockNote(ic: "pencil", text: idle ? "Editing your message" : "Editing your message. Sending it stops what it’s doing now.", hideLabel: "Stop editing", hide: stopEditing)
+                    .accessibilityIdentifier("editingNote")
+            }
         }
     }
 
@@ -214,8 +230,10 @@ struct ChatTab: View {
         // While it's working: tell it now, send this later, or stop and send.
         if !idle, editing == nil { choosingSend = true; return }
         if let edited = editing {
-            editing = nil; draft = ""
-            Task { await model.editAndResend(slug, message: edited, text: text) }
+            let photos = attachments.photos, files = attachments.files, gone = earlier
+            stopEditing()
+            nearBottom = true
+            Task { await model.editAndResend(slug, message: edited, text: text, images: photos, files: files, earlier: gone) }
             return
         }
         let use = skill, photos = attachments.photos, files = attachments.files
@@ -231,9 +249,33 @@ struct ChatTab: View {
         Task { await action(text, photos, files) }
     }
 
+    /// Any of your messages, also while the AI is working on it.
     private func editAction(_ m: ChatMessage) -> (() -> Void)? {
-        guard idle else { return nil }
-        return { editing = m; draft = AppModel.asked(m.text) }
+        guard m.role == .owner else { return nil }
+        return { edit(m) }
+    }
+
+    /// The message goes back into the box, with its photos and files.
+    private func edit(_ m: ChatMessage) {
+        if editing == nil { before = (draft, attachments) }
+        editing = m
+        draft = OwnerWords.typed(m.text)
+        attachments = []; earlier = []
+        Task {
+            let sent = await SentPhotos.again(m)
+            guard editing?.id == m.id else { return }
+            attachments = sent.photos.compactMap { d in UIImage(data: d).map { Composer.attachment(jpeg: d, image: $0) } }
+                + sent.files.map { Attachment(jpeg: Data(), thumb: UIImage(), file: $0) } + attachments
+            earlier = sent.missing
+        }
+    }
+
+    /// The box as it was before Edit.
+    private func stopEditing() {
+        editing = nil; earlier = []
+        draft = before?.draft ?? ""
+        attachments = before?.attachments ?? []
+        before = nil
     }
 
     private func regenerateAction(_ m: ChatMessage) -> (() -> Void)? {
@@ -369,14 +411,14 @@ struct MessageRow: View {
     // MARK: Yours
 
     private var mine: some View {
-        let steering = message.text.hasPrefix("Steering: ")
+        let steering = message.text.hasPrefix(OwnerWords.along)
         // The photos that went with it, when this phone still has them; the chat's own record only counts them.
         let photos = message.text.contains("\n📎 ") ? SentPhotos.of(message.id) : []
         let text = photos.isEmpty ? message.text : message.text.replacingOccurrences(of: "\n📎 \\d+ photos?(?=\n|$)", with: "", options: .regularExpression)
         let about = CanvasNote.parse(text)
-        let words = about?.words ?? (steering ? String(text.dropFirst("Steering: ".count)) : text)
+        let words = about?.words ?? (steering ? String(text.dropFirst(OwnerWords.along.count)) : text)
         return VStack(alignment: .trailing, spacing: 6) {
-            if !photos.isEmpty { sent(photos, about?.name) }
+            if !photos.isEmpty { sent(photos, about?.name).contextMenu { menu } }
             else if let about { Label("About “\(about.name)”", ic: "canvas").tkFont(14).foregroundStyle(Color.faint).padding(.trailing, 12) }
             if !words.isEmpty, photos.isEmpty || words.range(of: "^\\(\\d* ?photos?\\)$", options: .regularExpression) == nil {
                 Text(words)
@@ -530,8 +572,11 @@ struct MessageRow: View {
     }
 
     @ViewBuilder private var menu: some View {
-        Button { UIPasteboard.general.string = message.text } label: { Label("Copy", ic: "copy") }
-        ShareLink(item: message.text) { Label("Share", ic: "share") }
+        let words = message.role == .owner ? OwnerWords.typed(message.text) : message.text
+        if !words.isEmpty {
+            Button { UIPasteboard.general.string = words } label: { Label("Copy", ic: "copy") }
+            ShareLink(item: words) { Label("Share", ic: "share") }
+        }
         if message.role == .owner, let edit { Button(action: edit) { Label("Edit", ic: "pencil") } }
         if message.role == .assistant, let regenerate { Button(action: regenerate) { Label("Regenerate", ic: "reload") } }
         if let fork, !model.demo { Button(action: fork) { Label("Fork from here", ic: "branch") } }

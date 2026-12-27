@@ -83,6 +83,7 @@ final class ScreenshotTests: XCTestCase {
         ("85-canvas-write", ["-screen", "canvas-write"]),
         ("86-canvas-large-text", ["-screen", "workspace-canvas-board", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]),
         ("87-chat-ready", ["-screen", "workspace-ready"]),
+        ("88-chat-editing", ["-screen", "workspace-editing"]),
         ("73-chat-large-text", ["-screen", "workspace", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]),
     ]
 
@@ -120,6 +121,59 @@ final class ScreenshotTests: XCTestCase {
         XCTAssertEqual(app.buttons.matching(identifier: "implementPlan").count, 1)
         XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == %@", "Plan, Ready")).count, 1)
         XCTAssertTrue(app.staticTexts["Your Plan tab has all five steps now."].exists)
+    }
+
+    /// Your message can be edited while Rocket works on it: it comes back into the box with its photo, and the new one takes
+    /// its place. Stop editing puts the box back as it was.
+    func testEditAMessageWhileRocketWorksOnIt() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo", "-appearance", "dark", "-screen", "workspace-edit"]
+        app.launch()
+        let mine = app.staticTexts["Make the table match this"].firstMatch
+        XCTAssertTrue(mine.waitForExistence(timeout: 20))
+        XCTAssertTrue(app.buttons["Stop"].firstMatch.exists, "Rocket isn't working")
+        let words = app.descendants(matching: .any)["chatField"].firstMatch
+        let note = app.descendants(matching: .any)["editingNote"].firstMatch
+        let photo = app.buttons["Draw on this photo"].firstMatch
+
+        mine.press(forDuration: 1.2)
+        XCTAssertTrue(app.buttons["Edit"].firstMatch.waitForExistence(timeout: 5))
+        app.buttons["Edit"].firstMatch.tap()
+        XCTAssertTrue(note.waitForExistence(timeout: 5))
+        XCTAssertEqual(words.value as? String, "Make the table match this")
+        XCTAssertTrue(photo.waitForExistence(timeout: 5), "the photo didn't come back")
+        app.buttons["Stop editing"].firstMatch.tap()
+        XCTAssertTrue(note.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(photo.exists)
+
+        mine.press(forDuration: 1.2)
+        XCTAssertTrue(app.buttons["Edit"].firstMatch.waitForExistence(timeout: 5))
+        app.buttons["Edit"].firstMatch.tap()
+        XCTAssertTrue(photo.waitForExistence(timeout: 5))
+        sleep(1) // the keyboard comes up by itself
+        words.typeText(" but in blue")
+        app.buttons["Send"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Make the table match this but in blue"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["Make the table match this"].exists, "the old message is still there")
+        XCTAssertTrue(app.descendants(matching: .any)["sentPhotos"].firstMatch.exists)
+        XCTAssertFalse(note.exists)
+        XCTAssertTrue(app.staticTexts["Add a league table"].firstMatch.exists)
+    }
+
+    /// The Canvas finds a thing by its name, its words or its address.
+    func testSearchTheCanvas() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo", "-appearance", "dark", "-screen", "workspace-canvas"]
+        app.launch()
+        let box = app.textFields["Search the Canvas"].firstMatch
+        XCTAssertTrue(box.waitForExistence(timeout: 20))
+        XCTAssertTrue(app.buttons["Scoreboard"].firstMatch.exists)
+        box.tap()
+        box.typeText("season")
+        XCTAssertTrue(app.buttons["Scoreboard"].firstMatch.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["League table"].firstMatch.exists)
+        app.buttons["Clear"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Scoreboard"].firstMatch.waitForExistence(timeout: 5))
     }
 
     /// A short sheet meets the bottom and both sides of the screen, and every way out of it works more than once.
