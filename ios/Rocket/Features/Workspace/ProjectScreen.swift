@@ -34,8 +34,9 @@ struct ProjectScreen: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        // The message box and the preview's buttons sit right above it and have their own.
-        .floatingBar(.bottom, fade: tab == .chat || tab == .preview ? 0 : 24) {
+        // The chat's box and the preview's buttons already make it plain down to the edge of the screen. A second color here
+        // would cut off their shadow with a hard line.
+        .floatingBar(.bottom, into: tab == .chat || tab == .preview ? .clear : .ground, fade: tab == .chat || tab == .preview ? 0 : 24) {
             if !keyboard {
                 TabBar(tab: tab, go: { go($0) })
                     .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 4)
