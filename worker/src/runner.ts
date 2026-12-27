@@ -20,7 +20,10 @@ export interface QuickBuildInput {
   budget: Budget
   askFirst: boolean
   approve: (call: { name: string; input: Record<string, any> }) => Promise<boolean | 'later'>
-  runCommand: (cmd: string) => Promise<string>
+  /** `helper`: a sub-agent runs it, which can't read the owner's messages. */
+  runCommand: (cmd: string, o?: { minutes?: number; helper?: boolean }) => Promise<string>
+  /** The AI is finished and its changes get saved next: whatever it left running has to end first. */
+  turnEnded?: () => void
   onEvent: (e: HarnessEvent) => void
   onLedger: (e: { model: string; usd: number; usage: unknown; approximate: boolean }) => void
   allowFileProtocol?: boolean
@@ -42,6 +45,8 @@ export interface QuickBuildInput {
   bashTools?: boolean
   /** Steering messages for this run (see TurnOptions.inbox). */
   inbox?: () => string[]
+  /** See TurnOptions.onHistory. */
+  onHistory?: (h: HMessage[]) => void
 }
 
 /** Plan Mode keeps only tools that look, never ones that change something. */
@@ -84,6 +89,7 @@ export async function quickBuild(i: QuickBuildInput): Promise<QuickBuildResult> 
   const system = i.planOnly ? `${i.system ?? QUICK_SYSTEM}\n\n${PLAN_SYSTEM}` : i.system ?? QUICK_SYSTEM
   const protectedParts = [i.rules ? `Owner's Rules:\n${i.rules}` : '', i.projectNotes ? `Project notes (drafted by the assistant):\n${i.projectNotes}` : '', ...(i.extraProtected ?? [])].filter(Boolean)
   let subAgentWrites = 0
+  let helper = false
   const execute = async ({ name, input }: { name: string; input: Record<string, any> }): Promise<ExecuteResult> => {
       if (!allowed.has(name)) throw new Error('Plan Mode is on: nothing changes until the owner taps Implement')
       switch (name) {
@@ -95,12 +101,13 @@ export async function quickBuild(i: QuickBuildInput): Promise<QuickBuildResult> 
           const label = String(input.label ?? '').trim().slice(0, 80) || task.split('\n')[0].slice(0, 80)
           i.onEvent({ type: 'text', text: `A sub-agent is working on: ${label}` })
           const sink = Object.assign((e: HarnessEvent) => { if (e.type === 'cost') i.onEvent(e) }, { signal: (i.onEvent as EventSink).signal })
+          helper = true
           const r = await runTurn({
             system: `${system}\n\nYou are a sub-agent of Rocket's builder, working for the owner on one task. Do it fully with your tools, then reply with a short, plain report: what you did, what you found (exact numbers, files and lines), and anything left. Nobody can answer questions while you work.`,
             protectedParts, history: [{ role: 'user', provenance: 'owner', text: `Task from Rocket's builder (working for the owner):\n${task}` }],
             tools: tools.filter((t) => t.name !== 'agent'), model: i.model, cheap: i.cheap, budget: i.budget,
             approve: i.askFirst ? i.approve : undefined, ask: i.approve, mustAsk: i.mustAsk, onEvent: sink, onLedger: i.onLedger, execute,
-          })
+          }).finally(() => { helper = false })
           subAgentWrites += r.writes
           return `Sub-agent's report (${r.status === 'done' ? 'finished' : r.status.replace(/_/g, ' ')}):\n${r.text || '(no report)'}`
         }
@@ -109,7 +116,7 @@ export async function quickBuild(i: QuickBuildInput): Promise<QuickBuildResult> 
         case 'read_file': return files.read(input.path, input.from)
         case 'write_file': return files.write(input.path, input.content)
         case 'edit_file': return files.edit(input.path, input.old_text, input.new_text, input.replace_all === true)
-        case 'bash': return i.runCommand(checkCommand(input.command))
+        case 'bash': return i.runCommand(checkCommand(input.command), { minutes: input.minutes, helper })
         case 'view_image': return viewImage(i.projectDir, String(input.path ?? ''))
         case 'delete_file': return files.remove(input.path)
         case 'run_command': {
@@ -133,8 +140,10 @@ export async function quickBuild(i: QuickBuildInput): Promise<QuickBuildResult> 
     onEvent: i.onEvent,
     onLedger: i.onLedger,
     inbox: i.inbox,
+    onHistory: i.onHistory,
     execute,
   })
+  i.turnEnded?.()
   let commitSha: string | undefined
   let appChanged: boolean | undefined
   if (result.writes + subAgentWrites > 0 && !i.planOnly) {

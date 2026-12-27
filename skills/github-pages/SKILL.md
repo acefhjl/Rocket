@@ -2,6 +2,8 @@
 name: github-pages
 description: Getting an app ready to publish on GitHub Pages with hash routing and relative paths. Use before publishing or when links break after publishing.
 license: MIT
+metadata:
+  for: web
 ---
 # Publishing to GitHub Pages
 

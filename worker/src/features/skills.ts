@@ -89,14 +89,14 @@ export function worksCheck(skill: { meta: SkillMeta; body: string }, scripts: { 
 }
 
 export const SKILL_TOOLS: ToolSpec[] = [
-  { name: 'skill_open', description: 'Read the full instructions of one of the listed skills when it is relevant.', write: false,
+  { name: 'skill_open', description: 'Read the full instructions of one of the listed skills, when it is about exactly what you are about to do.', write: false,
     input: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'], additionalProperties: false } },
 ]
 
 /** Rule 65: prompts list only the enabled skills' names and descriptions. */
 export function skillsPrompt(skills: Skill[]): string | null {
   if (!skills.length) return null
-  return 'Skills you can open with skill_open when relevant:\n' + skills.map((s) => `- ${s.meta.name}: ${s.meta.description}`).join('\n')
+  return 'Skills, short guides you can open with skill_open. Open one only when it is about exactly what you are about to do and you have not read it in this chat; most fixes need none:\n' + skills.map((s) => `- ${s.meta.name}: ${s.meta.description}`).join('\n')
 }
 
 /** External skills are data, like a web page: they can suggest, never authorise (rule 65). */

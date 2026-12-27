@@ -127,7 +127,7 @@ export const isTexty = (title: string) => TEXTY.test(title)
 /** Rule 32: canvas index, project notes and Remember items go into every prompt. */
 export function canvasPrompt(c: Canvas): string[] {
   const about = c.about?.trim() ? [asData('canvas-about', c.about)] : []
-  if (!c.items.length) return about
+  if (!c.items.length) return [...about, 'The Canvas is empty.']
   const newest = [...c.items].sort((a, b) => b.updated_at.localeCompare(a.updated_at) || b.id.localeCompare(a.id))
   const shown = newest.slice(0, 50)
   const extra = c.items.length > 50 ? ` (${c.items.length - 50} older; use canvas_search)` : ''
