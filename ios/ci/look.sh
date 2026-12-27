@@ -38,7 +38,7 @@ P
 if [[ -n "${PART:-}" ]]; then awk -v part="$PART" 'NR % 3 == part' /tmp/screens.txt > /tmp/part.txt; mv /tmp/part.txt /tmp/screens.txt; fi
 while read -r name args <&3; do
   # shellcheck disable=SC2086
-  shoot "$name" 3 $args
+  shoot "$name" "$([[ $name == *preview* ]] && echo 15 || echo 3)" $args # a web page takes a while to come up
 done 3< /tmp/screens.txt
 if [[ " $want " == *" launch "* && "${PART:-0}" == 0 ]]; then
   for t in 0 0.6 1.2 2.0 2.7 3.4 4.2 4.6 5.4; do shoot "launch-$t" 14 -demo -launch -launch-at "$t"; done
