@@ -10,9 +10,14 @@ public struct ModelProbeResult: Equatable, Sendable {
     public var tools: Bool
     public var vision: Bool
     public var context: Int?
-    public init(id: String, chat: Bool, tools: Bool, vision: Bool, context: Int?) {
-        self.id = id; self.chat = chat; self.tools = tools; self.vision = vision; self.context = context
+    /// Why the chat failed, as the service put it.
+    public var why: String?
+    public init(id: String, chat: Bool, tools: Bool, vision: Bool, context: Int?, why: String? = nil) {
+        self.id = id; self.chat = chat; self.tools = tools; self.vision = vision; self.context = context; self.why = why
     }
+
+    /// Whether the model can use tools; nil when even a plain chat failed, which says nothing about tools.
+    public var toolsWork: Bool? { chat ? tools : nil }
 
     /// A model that fails the tool test can plan but not build.
     public var canBuild: Bool { chat && tools && Compaction.canBuild(context: context) }
@@ -88,6 +93,13 @@ public enum ModelProbe {
         return !t.isEmpty
     }
 
+    /// "error 400: what it said", or just the number when the answer isn't readable.
+    static func reason(status: Int, body: Data) -> String {
+        let o = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
+        let said = ((o?["error"] as? [String: Any])?["message"] as? String) ?? (o?["error"] as? String) ?? (o?["message"] as? String) ?? ""
+        return "error \(status)" + (said.isEmpty ? "" : ": \(said.prefix(160))")
+    }
+
     public static func context(from catalog: ProviderModel?) -> Int? { catalog?.contextLength }
 
     public static func endpoint(_ conn: AIConnection) -> String {
@@ -118,14 +130,16 @@ public enum ModelProbe {
             toolR = try await transport.send(request(conn, key: key, body: toolsBody(model: model.id, wire: conn.wire)))
             visR = try await transport.send(request(conn, key: key, body: visionBody(model: model.id, wire: conn.wire)))
         } catch {
-            return ModelProbeResult(id: model.id, chat: false, tools: false, vision: false, context: model.contextLength)
+            return ModelProbeResult(id: model.id, chat: false, tools: false, vision: false, context: model.contextLength, why: "no answer from the service")
         }
+        let chat = sawChat(status: chatR.status, body: chatR.body)
         return ModelProbeResult(
             id: model.id,
-            chat: sawChat(status: chatR.status, body: chatR.body),
+            chat: chat,
             tools: sawToolCall(status: toolR.status, body: toolR.body, wire: conn.wire),
             vision: sawChat(status: visR.status, body: visR.body),
-            context: model.contextLength
+            context: model.contextLength,
+            why: chat ? nil : reason(status: chatR.status, body: chatR.body)
         )
     }
 }

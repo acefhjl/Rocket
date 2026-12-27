@@ -49,9 +49,14 @@ jobs:
           set -o pipefail
           swift test 2>&1 | tail -40
 
+  # On two kinds of Mac at once: GitHub often has none of the newer ones free for an hour. The first to finish publishes.
   ipa:
-    name: Unsigned .ipa
-    runs-on: macos-26
+    name: Unsigned .ipa (${{ matrix.mac }})
+    strategy:
+      fail-fast: false
+      matrix:
+        mac: [macos-26, macos-26-intel]
+    runs-on: ${{ matrix.mac }}
     permissions:
       contents: write
     steps:
@@ -84,7 +89,7 @@ jobs:
           echo "IPA_NAME=$NAME" >> "$GITHUB_ENV"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: rocket-ipa
+          name: rocket-ipa-${{ matrix.mac }}
           path: ios/build/${{ env.IPA_NAME }}
           retention-days: 90
       - name: Publish the .ipa itself as a rolling release (tag ipa-latest)
@@ -95,6 +100,9 @@ jobs:
         run: |
           cp "ios/build/$IPA_NAME" ios/build/Rocket.ipa
           TAG=ipa-latest
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body,assets --jq 'select(.assets | length > 0) | .body' 2>/dev/null | grep -q "$GITHUB_SHA"; then
+            echo "The other Mac already published this version."; exit 0
+          fi
           # --cleanup-tag and --target: the tag moves to this commit (before, it stayed on the first one).
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release delete "$TAG" --yes --cleanup-tag --repo "$GITHUB_REPOSITORY"

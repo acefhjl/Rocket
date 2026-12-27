@@ -236,19 +236,50 @@ describe("Updating Rocket's computer", () => {
     expect(u.state()).toEqual({ state: 'idle' })
   })
 
-  it('tries a download that failed once more, then switches to the new version', () => {
-    const c = computer(fs.readFileSync(new URL('../scripts/sprite-update.sh', import.meta.url), 'utf8'))
+  /** The real script on a pretend computer: `main` is the program each new version gets. */
+  const scripted = (main: string) => {
+    const c = computer('')
     const bin = path.join(c.appDir, 'bin')
     fs.mkdirSync(bin)
     const stub = (name: string, body: string) => fs.writeFileSync(path.join(bin, name), `#!/usr/bin/env bash\necho "${name} $*" >> "$ROCKET_APP_DIR/calls"\n${body}\n`, { mode: 0o755 })
     stub('git', 'case "$1" in fetch) [ -f "$ROCKET_APP_DIR/once" ] || { touch "$ROCKET_APP_DIR/once"; exit 128; };; checkout) mkdir -p worker;; esac')
-    stub('npm', '[ "$1" = run ] && mkdir -p dist && touch dist/main.js; [ "$NODE_ENV" = development ] || [ "$1" = prune ]')
+    fs.writeFileSync(path.join(c.appDir, 'main.js'), main)
+    stub('npm', '[ "$1" = run ] && mkdir -p dist && cp "$ROCKET_APP_DIR/main.js" dist/main.js; [ "$NODE_ENV" = development ] || [ "$1" = prune ]')
     stub('sprite-env', '')
     fs.rmSync(path.join(c.appDir, 'current'), { recursive: true })
-    execFileSync('bash', [new URL('../scripts/sprite-update.sh', import.meta.url).pathname, commit], { env: { ...process.env, NODE_ENV: 'production', PATH: `${bin}:${process.env.PATH}`, ROCKET_APP_DIR: c.appDir }, stdio: 'pipe' })
-    expect(fs.readFileSync(path.join(c.appDir, 'current', 'COMMIT'), 'utf8').trim()).toBe(commit)
-    const calls = fs.readFileSync(path.join(c.appDir, 'calls'), 'utf8')
-    expect(calls.match(/^git fetch/gm)?.length).toBe(2)
-    expect(calls).toContain('sprite-env services restart rocket')
+    const run = () => execFileSync('bash', [new URL('../scripts/sprite-update.sh', import.meta.url).pathname, commit], { env: { ...process.env, NODE_ENV: 'production', PATH: `${bin}:${process.env.PATH}`, ROCKET_APP_DIR: c.appDir }, stdio: 'pipe' })
+    return { dir: c.appDir, run, calls: () => fs.readFileSync(path.join(c.appDir, 'calls'), 'utf8') }
+  }
+  const works = 'require("http").createServer((q, r) => r.end("ok")).listen(process.env.PORT)'
+
+  it('tries a download that failed once more, then switches to the new version', () => {
+    const c = scripted(works)
+    c.run()
+    expect(fs.readFileSync(path.join(c.dir, 'current', 'COMMIT'), 'utf8').trim()).toBe(commit)
+    expect(c.calls().match(/^git fetch/gm)?.length).toBe(2)
+    expect(c.calls()).toContain('sprite-env services restart rocket')
+  })
+
+  // 26 December: two updates over each other left a version with its COMMIT but no program. It counted as ready, and
+  // Rocket crashed at every start.
+  it('makes a half-made version again', () => {
+    const c = scripted(works)
+    fs.mkdirSync(path.join(c.dir, 'releases', commit, 'docs'), { recursive: true })
+    fs.writeFileSync(path.join(c.dir, 'releases', commit, 'COMMIT'), commit)
+    c.run()
+    expect(fs.existsSync(path.join(c.dir, 'current', 'worker', 'dist', 'main.js'))).toBe(true)
+  })
+
+  it("stays on the version that runs when the new one doesn't start", () => {
+    const c = scripted('throw new Error("broken build")')
+    fs.mkdirSync(path.join(c.dir, 'releases', 'old'), { recursive: true })
+    fs.symlinkSync(path.join(c.dir, 'releases', 'old'), path.join(c.dir, 'current'))
+    let said = ''
+    try { c.run() } catch (e: any) { said = String(e.stdout) }
+    expect(said).toContain('broken build')
+    expect(said).toContain("doesn't start")
+    expect(fs.readlinkSync(path.join(c.dir, 'current'))).toBe(path.join(c.dir, 'releases', 'old'))
+    expect(c.calls()).not.toContain('sprite-env')
+    expect(fs.readdirSync(path.join(c.dir, 'releases'))).toEqual(['old'])
   })
 })

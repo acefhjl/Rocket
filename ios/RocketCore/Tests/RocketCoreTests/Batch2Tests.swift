@@ -43,6 +43,26 @@ final class Batch2Tests: XCTestCase {
         XCTAssertTrue(r2.summary.contains("can plan, not build"))
     }
 
+    /// A test chat that fails says why, and doesn't count as "can't use tools".
+    func testModelProbeSaysWhyTheChatFailed() async {
+        let conn = AIConnection.make(.openrouter)
+        let model = ProviderModel(id: "m", contextLength: 1000)
+        let bad = HTTPResponse(status: 400, headers: [:], body: json(["error": ["message": "max_tokens must be larger"]]))
+        let r = await ModelProbe.run(connection: conn, key: "sk-test", model: model, transport: ProbeFake([bad, bad, bad]))
+        XCTAssertFalse(r.chat)
+        XCTAssertEqual(r.why, "error 400: max_tokens must be larger")
+        XCTAssertNil(r.toolsWork)
+
+        let ok = HTTPResponse(status: 200, headers: [:], body: json(["choices": [["message": ["content": "pong"]]]]))
+        let r2 = await ModelProbe.run(connection: conn, key: "sk-test", model: model, transport: ProbeFake([ok, ok, ok]))
+        XCTAssertNil(r2.why)
+        XCTAssertEqual(r2.toolsWork, false)
+
+        let html = HTTPResponse(status: 502, headers: [:], body: Data("<html>".utf8))
+        let r3 = await ModelProbe.run(connection: conn, key: "sk-test", model: model, transport: ProbeFake([html, html, html]))
+        XCTAssertEqual(r3.why, "error 502")
+    }
+
     func testWeeklyBackupDueAndRoundTrip() throws {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = TimeZone(secondsFromGMT: 0)!

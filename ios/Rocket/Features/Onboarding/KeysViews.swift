@@ -71,14 +71,18 @@ struct KeysForm<Top: View>: View {
         RKForm {
             top()
             KeyField(title: "OneProvider", subtitle: "Your AI key", placeholder: "sk-…",
-                     help: "It pays for the AI. It's kept in this iPhone's Keychain and never put in a repository, chat or log.",
+                     help: "It pays for the AI. It's kept in this iPhone's Keychain and never put in a repository, chat or log."
+                        + (BuildComputer.machineURLSet ? " Rocket's computer uses its own copy, kept by Fly.io. If you change the key, change it there too: fly.io, Connectors, rocket-oneprovider." : ""),
                      value: $oneprovider, stored: Keychain.has(.oneproviderKey)) { key in
                 let models = try await ModelCatalog(baseURL: "https://api.oneprovider.dev/v1", key: key).fetch()
                 let conn = AIConnection(id: "oneprovider", preset: .custom, name: "OneProvider",
                                         baseURL: "https://api.oneprovider.dev/v1", wire: .openai)
                 if let pick = ModelPick.builder(from: models) ?? models.first {
                     let r = await ModelProbe.run(connection: conn, key: key, model: pick, transport: URLSessionTransport())
-                    await model.updateSettings("rocket: model test") { $0.markPlanOnly(pick.id, toolsWork: r.tools) }
+                    guard let works = r.toolsWork else {
+                        throw FriendlyError("OneProvider accepts the key, but a test chat with \(ModelName.pretty(pick.id)) failed (\(r.why ?? "no reason given")). You can still save the key.")
+                    }
+                    await model.updateSettings("rocket: model test") { $0.markPlanOnly(pick.id, toolsWork: works) }
                     return "It works, with \(models.count) models.\n\(ModelName.pretty(pick.id)): \(r.summary)."
                 }
                 return "It works, with \(models.count) models."

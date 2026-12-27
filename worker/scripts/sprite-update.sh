@@ -8,8 +8,26 @@ C="$1"; APP="${ROCKET_APP_DIR:-/home/sprite/rocket}"
 twice() { local s="$1"; shift; timeout -k 5 "$s" "$@" || { echo "again: $1 ${2:-}"; timeout -k 5 "$s" "$@"; }; }
 [[ "$C" =~ ^[0-9a-f]{40}$ ]] || { echo "bad commit"; exit 1; }
 R="$APP/releases/$C"
+# Two updates over each other once left half a version, and Rocket crashed at every start. So one at a time, whoever
+# starts them, and a version without its program counts as missing.
+exec 9>"$APP/update.lock"; flock -w 240 9 || { echo "another update is still working"; exit 1; }
+whole() { [ -f "$R/COMMIT" ] && [ -f "$R/worker/dist/main.js" ]; }
+# Starts the new version once beside the running one, with an empty home, and asks whether it answers.
+starts() {
+  local port=$((20000 + RANDOM % 20000)) pid ok=1
+  PORT=$port NODE_ENV=production ROCKET_HOME="$T/.try/home" node dist/main.js > "$T/.try.log" 2>&1 & pid=$!
+  for _ in $(seq 1 60); do
+    if curl -fs -m 2 --noproxy '*' "http://127.0.0.1:$port/health" > /dev/null 2>&1; then ok=0; break; fi
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.25
+  done
+  kill -9 "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
+  [ $ok = 0 ] || grep -m 3 Error "$T/.try.log" || tail -n 8 "$T/.try.log"
+  rm -rf "$T/.try" "$T/.try.log"
+  return $ok
+}
 echo "$(date -u +%FT%TZ) updating to $C"
-if [ ! -f "$R/COMMIT" ]; then
+if ! whole; then
   # Its own folder, so two updates at once never delete each other's files.
   T="$R.tmp.$$"; trap 'rm -rf "$T"' EXIT; mkdir -p "$T"; cd "$T"
   # The AI works on this computer too: its own settings for git and npm (or a cache it made as root) must not stop this.
@@ -26,6 +44,7 @@ if [ ! -f "$R/COMMIT" ]; then
   NODE_ENV=development npm run build --silent
   [ -f dist/main.js ] || { echo "build made no dist/main.js"; exit 1; }
   npm prune --omit=dev --loglevel=error
+  starts || { echo "the new version doesn't start, so Rocket stays on the one it has"; exit 1; }
   cd "$APP"; rm -rf "$T/.npm"
   echo "$C" > "$T/COMMIT"
   rm -rf "$R" && mv "$T" "$R"
