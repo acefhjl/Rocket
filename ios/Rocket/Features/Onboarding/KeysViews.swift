@@ -103,7 +103,7 @@ struct KeysForm<Top: View>: View {
                 }
             }
         }
-        .safeAreaBar(edge: .bottom) {
+        .floatingBar(.bottom) {
             Button(buttonTitle) {
                 model.saveKeys(oneprovider: oneprovider, e2bKeys: e2bKeys, e2bSandboxes: e2bSandboxes)
                 oneprovider = ""; e2bKeys = ""; e2bSandboxes = ""
@@ -184,7 +184,7 @@ struct SourceLimitsView: View {
                 ], url: "https://e2b.dev/dashboard")
             }
         }
-        .safeAreaBar(edge: .bottom) {
+        .floatingBar(.bottom) {
             Button(BuildComputer.machineURLSet ? "I've set the limit" : "I've set both limits") {
                 Task { await model.updateSettings("rocket: source limits set") { $0.sourceLimitsConfirmed = true } }
             }

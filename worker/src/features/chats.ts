@@ -75,6 +75,8 @@ export function cleanHistory(raw: unknown, max = 200): HMessage[] {
  * as they were made the AI forget everything it had read and done after each photo and each such message (26 Dec).
  */
 const plainWords = (text: string) => text.split('\n').filter((l) => !l.startsWith('📎 ')).join('\n').trim()
+/** How the phone starts a chat whose older part was summed up (Compaction.swift). */
+export const SUMMED_UP = 'Summary of the earlier part of this chat'
 const isSteering = (text: string) => text.startsWith('Steering: ') || text.startsWith(STEERING)
 const isOwner = (m: HMessage): m is HMessage & { role: 'user' } => m.role === 'user' && m.provenance === 'owner' && !isSteering(m.text)
 
@@ -83,7 +85,15 @@ const isOwner = (m: HMessage): m is HMessage & { role: 'user' } => m.role === 'u
  * to it; when the owner took back the latest ones (Edit, Try again), it goes back to before those. Undefined when it's
  * another chat now (Compact, a first message edited).
  */
-export function continued(saved: HMessage[], owners: string[], phone: HMessage[]): HMessage[] | undefined {
+export function continued(saved: HMessage[], owners: string[], phone: HMessage[], compacted = false): HMessage[] | undefined {
+  // Summed up by the owner ("Sum it up"): the phone sends that summary and the newest messages, while the saved history
+  // (summed up as well) still goes with all of them. It's the same chat when the newest ones are the same.
+  if (compacted && phone[0]?.role === 'user' && phone[0].text.startsWith(SUMMED_UP) && !owners.some((t) => t.startsWith(SUMMED_UP))) {
+    const rest = phone.slice(1), theirs = rest.filter(isOwner).map((m) => plainWords(m.text))
+    const mine = owners.filter((t) => !isSteering(t)).map(plainWords)
+    if (!theirs.length) return [...saved, ...rest]
+    return continued(saved, mine.slice(-Math.min(20, theirs.length)), rest) ?? continued(saved, mine, rest)
+  }
   const was = owners.filter((t) => !isSteering(t)).map(plainWords)
   const at = phone.flatMap((m, i) => (isOwner(m) ? [i] : []))
   const now = phone.filter(isOwner).map((m) => plainWords(m.text))

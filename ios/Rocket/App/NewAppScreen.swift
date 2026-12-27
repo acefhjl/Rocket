@@ -8,6 +8,7 @@ struct NewAppScreen: View {
     @Environment(AppModel.self) private var model
     @Environment(\.verticalSizeClass) private var height
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var type
     @State private var prompt = ""
     @State private var attachments: [Attachment] = []
     @State private var creating = false
@@ -18,7 +19,7 @@ struct NewAppScreen: View {
             VStack(spacing: 0) {
                 if height != .compact {
                     Image("Ship").resizable().scaledToFit()
-                        .frame(height: typing ? 84 : min(170, g.size.height * 0.25))
+                        .frame(height: typing || type.isAccessibilitySize ? 84 : min(170, g.size.height * 0.25))
                         .rotationEffect(.degrees(16))
                         .accessibilityHidden(true)
                 }

@@ -1,7 +1,7 @@
 import SwiftUI
 import RocketCore
 
-/// How one app is doing, in the words the whole app uses. "Needs you" only when a question is really open.
+/// How one app is doing, in the words the whole app uses. "Needs you" only when a question or the last reply really waits for an answer.
 extension AppModel {
     struct AppState: Equatable {
         var word: String
@@ -22,6 +22,11 @@ extension AppModel {
             return AppState(word: buildComputer.isBuilding(slug) ? "Building" : "Working", pulse: .busy)
         }
         if limitPaused[slug] != nil { return AppState(word: "Paused", pulse: .need) }
+        // The last reply left work open, or waits for an answer: then nothing is "up to date".
+        if let last = visibleThread(slug).last, last.role == .assistant, let ending = last.ending.flatMap(RunEnding.init) {
+            if ending == .needsOwner { return AppState(word: "Needs you", pulse: .need) }
+            if ending == .unfinished { return AppState(word: "Not finished", pulse: .need) }
+        }
         if published[slug] != nil { return AppState(word: "On the web") }
         return AppState(word: "Up to date", quiet: true)
     }

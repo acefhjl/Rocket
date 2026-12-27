@@ -5,8 +5,6 @@ import Foundation
 public enum ChatContext {
     /// The meter turns orange and the chat suggests Compact from here.
     public static let warnAt = 0.85
-    /// The chat compacts on its own from here, after a reply.
-    public static let autoCompactAt = 0.80
     /// Compact keeps this many of the latest owner/AI messages as they are.
     public static let keepRecent = 6
 
@@ -46,20 +44,35 @@ public enum ChatContext {
         return (Compaction.estimateTokens(text) + fixedParts, false)
     }
 
-    public static func fraction(used: Int, window: Int) -> Double {
-        guard window > 0 else { return 1 }
+    /// How full, or nil when nobody has said how much the model reads.
+    public static func fraction(used: Int, window: Int?) -> Double? {
+        guard let window, window > 0 else { return nil }
         return min(1, max(0, Double(used) / Double(window)))
     }
 
-    /// The model's context window: OneProvider's list, else its published catalog, else 128K.
-    public static func window(model id: String?, listed: [ProviderModel]) -> Int {
-        guard let id else { return Compaction.defaultContext }
+    /// The model's context window: its provider's list, else the published catalog. Never a guess: a model nobody knows
+    /// was shown as 128K, and a chat of 226K in a model that reads 872K as "100% full" (27 Dec).
+    public static func window(model id: String?, listed: [ProviderModel]) -> Int? {
+        guard let id else { return nil }
         let base = Thinking.base(id)
         // A model from a provider connected through Fly.io: its own list first, then what the same model reads elsewhere.
         let plain = FlyModels.split(base)?.model
         return listed.first { $0.id == id }?.contextLength ?? listed.first { $0.id == base }?.contextLength
             ?? OneProviderCatalog.models[id]?.context ?? OneProviderCatalog.models[base]?.context
-            ?? plain.flatMap { OneProviderCatalog.models[$0]?.context } ?? Compaction.defaultContext
+            ?? plain.flatMap { OneProviderCatalog.models[$0]?.context }
+    }
+
+    /// What a reply's count is made of. The computer only estimates the parts, so they're scaled to the real count: what
+    /// was left over used to be called "Instructions", 57K of it.
+    public static func parts(_ split: [String: Int], measured: Int, since: Int = 0) -> [String: Int] {
+        let names = ["instructions", "rules", "chat", "work", "tools"]
+        let known = names.reduce(0) { $0 + max(0, split[$1] ?? 0) }
+        guard known > 0, measured > 0 else { return [:] }
+        var out: [String: Int] = [:]
+        for n in names { out[n] = Int((Double(max(0, split[n] ?? 0)) * Double(measured) / Double(known)).rounded()) }
+        // An older computer doesn't say how long its own instructions are; the rest stays what it measured then.
+        out["chat", default: 0] += max(0, since)
+        return out
     }
 
     /// "12.4K", "1M": short token counts for the meter.

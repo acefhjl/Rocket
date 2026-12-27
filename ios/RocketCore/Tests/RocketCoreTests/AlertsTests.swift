@@ -3,15 +3,15 @@ import XCTest
 
 final class AlertsTests: XCTestCase {
     func testNotificationsGroupPerProjectAndSayWhatToDo() {
-        let d = AlertPlan.done(project: "Club Scores", slug: "club-scores", job: "j1", text: "Added the match list.")
+        let d = AlertPlan.ended(project: "Club Scores", slug: "club-scores", job: "j1", RunEnd(failed: false, text: "Added the match list."))
         XCTAssertEqual(d.thread, "club-scores"); XCTAssertEqual(d.kind, .done); XCTAssertEqual(d.title, "Club Scores: done")
-        let f = AlertPlan.failed(project: "Club Scores", slug: "club-scores", job: "j2", text: "")
-        XCTAssertTrue(f.body.contains("last working version"))
+        let f = AlertPlan.ended(project: "Club Scores", slug: "club-scores", job: "j2", RunEnd(failed: true, text: ""))
+        XCTAssertEqual(f.body, "Open Rocket to see why.")
         let a = AlertPlan.needsYou(project: "P", slug: "p", requestId: "r", action: "delete table", deletesData: true)
         XCTAssertTrue(a.body.contains("only be approved inside Rocket"))
         XCTAssertEqual(AlertPlan.approvedFollowUp(project: "P", slug: "p", requestId: "r", ok: true, approved: true).body, "Approved, building again.")
         XCTAssertTrue(AlertPlan.approvedFollowUp(project: "P", slug: "p", requestId: "r", ok: false, approved: true).body.hasPrefix("Couldn't reach your build computer"))
-        XCTAssertEqual(AlertPlan.done(project: "P", slug: "p", job: "j", text: String(repeating: "x", count: 300)).body.count, 158)
+        XCTAssertEqual(AlertPlan.ended(project: "P", slug: "p", job: "j", RunEnd(failed: false, text: String(repeating: "x", count: 300))).body.count, 200)
     }
 
     func testCertificateWarnings() {
@@ -25,8 +25,8 @@ final class AlertsTests: XCTestCase {
     func testCheckInReadsTheJob() {
         XCTAssertEqual(CheckIn.read(nil), .gone)
         XCTAssertEqual(CheckIn.read(["status": "running"]), .running)
-        XCTAssertEqual(CheckIn.read(["status": "done", "text": "Built."]), .done("Built."))
-        XCTAssertEqual(CheckIn.read(["status": "failed", "error": "No"]), .failed("No"))
+        XCTAssertEqual(CheckIn.read(["status": "done", "text": "Built."]), .ended(RunEnd(failed: false, text: "Built.")))
+        XCTAssertEqual(CheckIn.read(["status": "failed", "error": "No"]), .ended(RunEnd(failed: true, text: "No")))
         XCTAssertEqual(CheckIn.read(["status": "running", "waiting": ["requestId": "r", "actionHash": "h", "action": "write file", "deletesData": false]]),
                        .waiting(requestId: "r", actionHash: "h", action: "write file", deletesData: false))
     }

@@ -30,8 +30,9 @@ final class CompactionTests: XCTestCase {
     func testPoint() {
         // 200k context, 16k reply: min(165,600, 150,000, 120,000)
         XCTAssertEqual(Compaction.point(context: 200_000, replyBudget: 16_000), 160_000)
-        // 128k default: min((128000-8000)*0.9=108000, 96000, 120000)
-        XCTAssertEqual(Compaction.point(context: nil, replyBudget: 8_000), 102_400)
+        // A model nobody knows the window of: nothing is summed up because of a guess.
+        XCTAssertEqual(Compaction.point(context: nil, replyBudget: 8_000), Int.max)
+        XCTAssertTrue(Compaction.canBuild(context: nil))
         XCTAssertEqual(Compaction.point(context: 32_000, replyBudget: 4_000), 25_200)
         XCTAssertFalse(Compaction.canBuild(context: 32_000))
         XCTAssertTrue(Compaction.canBuild(context: 64_000))

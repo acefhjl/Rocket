@@ -34,7 +34,10 @@ final class AppModel {
     /// How hard the AI thinks, remembered per project ("default" is the last one picked anywhere). Kept on this phone.
     var thinkingPicks: [String: String] = UserDefaults.standard.dictionary(forKey: "thinkingPicks") as? [String: String] ?? [:]
     var projects = ProjectsIndex()
-    var roadmaps: [String: Roadmap] = [:]
+    /// Kept on the phone too: after iOS closed Rocket, an app with a plan opened as if it had none.
+    var roadmaps: [String: Roadmap] = [:] { didSet { if !demo, roadmaps != oldValue { PlanShelf.keep(roadmaps) } } }
+    /// Whether an app's plan was read since Rocket opened, or couldn't be.
+    var plansRead: [String: Bool] = [:]
     var threads: [String: [ChatMessage]] = [:] { didSet { if !demo { ChatStore.shared.save(threads: threads, activeChat: activeChat) } } }   // keyed by chat (thread) id; a project's first chat id is its slug
     var chatLists: [String: [ChatThread]] = [:]   // slug -> its chats
     var activeChat: [String: String] = [:] { didSet { if !demo { ChatStore.shared.save(threads: threads, activeChat: activeChat) } } }        // slug -> the chat on screen
@@ -89,6 +92,14 @@ final class AppModel {
     var problem: FriendlyError?
     /// Settings is open (your picture, top right).
     var settingsOpen = LaunchOptions.screen?.hasPrefix("settings") == true || LaunchOptions.screen?.contains("-skill") == true && LaunchOptions.screen?.hasPrefix("integrations") == true
+    /// The page Settings opens at, when something asked for one.
+    var settingsPage: SettingsRoute?
+    /// Whether alerts arrive with Rocket closed (AppModel+Alerts.swift). Nil until the computer said.
+    var alerts: AlertSetup? = LaunchOptions.demo ? AlertSetup(on: LaunchOptions.screen == "settings-notifications-on") : AlertSetup.saved { didSet { AlertSetup.saved = alerts } }
+    /// Whether iOS lets Rocket show notifications; nil until the owner was asked.
+    var canNotify: Bool? = LaunchOptions.screen == "workspace-no-alerts" ? false : LaunchOptions.demo ? true : nil
+    /// The owner closed the line about alerts with Rocket closed.
+    var alertHintDone = UserDefaults.standard.bool(forKey: "alertHintDone") { didSet { UserDefaults.standard.set(alertHintDone, forKey: "alertHintDone") } }
     /// Fuel, opened from the gauge at the top.
     var fuelOpen = LaunchOptions.screen == "home-fuel"
     /// Connectors, opened from the message box's + menu (Settings has them as a page too).
@@ -96,8 +107,7 @@ final class AppModel {
     /// Fly.io's connectors as Rocket's computer sees them (what can be connected, and what is).
     var flyCatalog: FlyCatalog?
     var flyProblem: String?
-    /// How each AI provider connected through Fly.io is called (by Fly connection id), and why one's models didn't load.
-    var flyRoutes: [String: FlyAIRoute] = [:]
+    /// Why an AI provider's models didn't load (by Fly connection id).
     var flyModelProblems: [String: String] = [:]
     var flyLoadedAt: Date?
     /// Plan Mode for the next new app (Home's message box), before it has a project.
@@ -154,12 +164,16 @@ final class AppModel {
     var canvasLooking: Set<String> = []
     /// Width over height of each Canvas picture, so the wall is laid out right before the pictures are read.
     var canvasShapes = UserDefaults.standard.dictionary(forKey: "canvasShapes") as? [String: Double] ?? [:]
+    /// When each Canvas was last asked for, so a reply's new screens hold their place until then.
+    var canvasRead: [String: Date] = [:]
     @ObservationIgnored var canvasSaving: [String: Int] = [:]
     /// How often a Canvas was changed here, so a copy fetched before a change doesn't undo it on the screen.
     @ObservationIgnored var canvasChanges: [String: Int] = [:]
     /// Looked at once since Rocket was opened, so a thing it can't make out isn't tried over and over.
     @ObservationIgnored var canvasLooked: Set<String> = []
     var previewURLs: [String: URL] = [:]
+    /// Apps that only run on the iPhone itself: there's no web page to see in Rocket (Rocket's computer says which).
+    var iphoneOnly: Set<String> = LaunchOptions.demo ? [] : Set(UserDefaults.standard.stringArray(forKey: "iphoneOnly") ?? []) { didSet { if !demo { UserDefaults.standard.set(Array(iphoneOnly), forKey: "iphoneOnly") } } }
     var previewState: [String: String] = [:]     // slug -> "Starting…" etc.
     /// Built-in skills from the app until the build computer answers with the full list (yours included).
     var skills: [SkillInfo] = SkillInfo.bundled
@@ -252,8 +266,13 @@ final class AppModel {
     var openRequest: String?
     func handle(url: URL) {
         if url.isFileURL { receive(file: url); return }
-        guard url.scheme == "rocket", url.host == "project", let slug = url.pathComponents.dropFirst().first,
-              projects.projects.contains(where: { $0.slug == slug }) else { return }
+        // Back from turning on alerts in Safari.
+        if url.scheme == "rocket", url.host == "settings" {
+            if url.path == "/notifications" { openAlertSettings() }
+            return
+        }
+        guard url.scheme == "rocket", url.host == "project", let slug = url.pathComponents.dropFirst().first else { return }
+        // Shell opens it once it knows the app, also when this tap is what started Rocket.
         openRequest = slug
     }
 
@@ -985,8 +1004,10 @@ final class AppModel {
         await SentPhotos.keep(images, files, for: id)
         let mine = addLocalMessage(OwnerWords.shown(clean, photos: images.count, files: names, earlier: earlier), to: slug, thread: key, id: id)
         if demo { return }
-        await deliver(PendingSend(text: clean, milestoneId: self.chat(slug, key)?.isFork == true ? nil : milestoneId, skill: skill, images: images, files: files,
-                                  earlier: earlier, threadId: key, messageId: mine.id, parentId: mine.parentId, planOnly: planOnly ?? (planMode[slug] == true)), slug: slug)
+        let send = PendingSend(text: clean, milestoneId: self.chat(slug, key)?.isFork == true ? nil : milestoneId, skill: skill, images: images, files: files,
+                               earlier: earlier, threadId: key, messageId: mine.id, parentId: mine.parentId, planOnly: planOnly ?? (planMode[slug] == true))
+        // Also when the phone is locked right after: it still has to get there.
+        await StayAwake.shared.sent { await deliver(send, slug: slug) }
     }
 
     /// A request waiting for the build computer; sent as soon as it's up (no setup steps for the owner).
@@ -998,7 +1019,7 @@ final class AppModel {
 
     /// Sets the build computer up if needed (progress shows in the chat), then sends.
     func deliver(_ send: PendingSend, slug: String) async {
-        guard let p = projects.projects.first(where: { $0.slug == slug }) else { return }
+        guard projects.projects.contains(where: { $0.slug == slug }) else { return }
         let bc = buildComputer
         guard await bc.ensureReady(self) else { pendingSends[slug] = send; return }
         pendingSends[slug] = nil
@@ -1023,12 +1044,8 @@ final class AppModel {
             }
         }
         do {
-            if !openedProjects.contains(slug) {
-                var open: [String: Any] = ["owner": repoOwner(p) ?? "", "repo": p.repo, "slug": slug]
-                if let b = p.branch { open["branch"] = b }
-                try await bc.call("POST", "/projects/open", open)
-                openedProjects.insert(slug)
-            }
+            do { try await knowModel() } catch { pendingSends[slug] = send; throw error }
+            try await ensureOpen(slug)
             var body: [String: Any] = [
                 "slug": slug, "message": send.text, "spentUsd": spentThisMonth,
                 "timeZone": settings.timeZone, "askFirst": settings.runMode == .askFirst, "history": history,
@@ -1084,7 +1101,8 @@ final class AppModel {
         if let sha = event.commitSha { text += "\n\nSaved as a checkpoint (\(sha.prefix(7)))." }
         let reply = ChatMessage(id: event.replyId ?? UUID().uuidString.lowercased(), threadId: key, parentId: list.last?.id, role: .assistant, provenance: .agent,
                                 text: SecretScrubber.scrub(text), commitSha: event.commitSha,
-                                steps: event.steps, workedMs: event.workedMs, files: event.files, title: event.title)
+                                steps: event.steps, workedMs: event.workedMs, files: event.files, title: event.title,
+                                ending: event.ending, left: event.left)
         // The same reply read back again (after a reconnect, or already loaded from rocket-data) replaces itself.
         list.removeAll { $0.id == reply.id }
         if event.commitSha != nil, !RunOutcome.madeNewVersion(commitSha: event.commitSha, tools: runTools.removeValue(forKey: event.jobId) ?? [], appChanged: event.appChanged) {
@@ -1114,10 +1132,6 @@ final class AppModel {
         // Queue / Stop & send / an edited message: the next one waiting goes now.
         if let unread = event.unread, !unread.isEmpty { Task { await self.sendUnread(slug, chat: key, unread) } }
         else { sendNextWaiting(slug) }
-        // Compacts on its own at 80% of the model's window.
-        if key == chatKey(slug), contextFraction(slug) >= ChatContext.autoCompactAt, canCompact(slug) {
-            Task { await self.compactChat(slug) }
-        }
         if event.roadmapFinished {
             finishedReplies.insert(reply.id)
             UserDefaults.standard.set(Array(finishedReplies.suffix(200)), forKey: "finishedReplies")
@@ -1191,7 +1205,8 @@ final class AppModel {
 
     func loadRoadmap(_ slug: String) async {
         guard !demo, let repo = dataRepo else { return }
-        if let r = try? await repo.roadmap(slug) { roadmaps[slug] = r }
+        do { roadmaps[slug] = try await repo.roadmap(slug); plansRead[slug] = true }
+        catch { if plansRead[slug] != true { plansRead[slug] = false } }
     }
 
     func updateRoadmap(_ slug: String, _ message: String, _ change: @escaping (inout Roadmap) -> Void) {
@@ -1236,6 +1251,9 @@ final class AppModel {
             for id in Set([old.slug] + (chatLists[old.slug] ?? []).map(\.id) + [activeChat[old.slug]].compactMap { $0 }) { threads[id] = nil }
             chatLists[old.slug] = nil
             activeChat[old.slug] = nil
+            roadmaps[old.slug] = nil
+            canvases[old.slug] = nil
+            CanvasShelf.forget(old.slug)
         }
     }
 
@@ -1249,7 +1267,7 @@ final class AppModel {
 
     func clearCache() {
         forgetChats()
-        canvases = [:]; canvasShapes = [:]
+        canvases = [:]; canvasShapes = [:]; roadmaps = [:]; plansRead = [:]
         UserDefaults.standard.removeObject(forKey: "canvasShapes")
         CanvasShelf.clear(); SentPhotos.clear()
         CrashReports.shared.clear()
@@ -1263,6 +1281,7 @@ final class AppModel {
         if !demo, let snap = ChatStore.shared.load() {
             threads = snap.threads
             activeChat = snap.activeChat
+            roadmaps = PlanShelf.load()
             let waiting = WaitingChats.load()
             queuedChats = waiting.queued; pendingSends = waiting.unsent
         }
@@ -1285,6 +1304,19 @@ final class AppModel {
     }
 }
 
+
+/// Every app's plan as it was last seen, on this phone.
+enum PlanShelf {
+    private static var file: URL { URL.applicationSupportDirectory.appending(path: "plans.json") }
+    static func load() -> [String: Roadmap] {
+        (try? Data(contentsOf: file)).flatMap { try? JSONCoding.decoder.decode([String: Roadmap].self, from: $0) } ?? [:]
+    }
+    static func keep(_ plans: [String: Roadmap]) {
+        guard !plans.isEmpty else { try? FileManager.default.removeItem(at: file); return }
+        try? FileManager.default.createDirectory(at: .applicationSupportDirectory, withIntermediateDirectories: true)
+        try? JSONCoding.encoder.encode(plans).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+}
 
 /// A little more time from iOS to finish something small when the app is left halfway through it.
 @MainActor final class BackgroundTime {

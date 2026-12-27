@@ -84,6 +84,12 @@ final class ScreenshotTests: XCTestCase {
         ("86-canvas-large-text", ["-screen", "workspace-canvas-board", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]),
         ("87-chat-ready", ["-screen", "workspace-ready"]),
         ("88-chat-editing", ["-screen", "workspace-editing"]),
+        ("89-chat-unfinished", ["-screen", "workspace-unfinished"]),
+        ("90-chat-scrolled", ["-screen", "workspace-scrolled"]),
+        ("91-notifications", ["-screen", "settings-notifications"]),
+        ("92-notifications-on", ["-screen", "settings-notifications-on"]),
+        ("93-iphone-app", ["-screen", "workspace-iphone-app"]),
+        ("94-notifications-off", ["-screen", "workspace-no-alerts"]),
         ("73-chat-large-text", ["-screen", "workspace", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]),
     ]
 
@@ -159,6 +165,58 @@ final class ScreenshotTests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["sentPhotos"].firstMatch.exists)
         XCTAssertFalse(note.exists)
         XCTAssertTrue(app.staticTexts["Add a league table"].firstMatch.exists)
+    }
+
+    /// A run that stopped with work left never says Done, and what it put on the Canvas sits side by side in its reply.
+    func testUnfinishedWorkIsNotDone() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo", "-appearance", "dark", "-screen", "workspace-unfinished"]
+        app.launch()
+        let line = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Finish the whole plan'"))
+        XCTAssertTrue(line.matching(NSPredicate(format: "label CONTAINS 'Not finished'")).firstMatch.waitForExistence(timeout: 20))
+        XCTAssertEqual(line.matching(NSPredicate(format: "label CONTAINS 'Done'")).count, 0)
+        let cards = app.buttons.matching(identifier: "canvasCard").allElementsBoundByIndex
+        XCTAssertEqual(cards.map(\.label), ["Scoreboard, on the Canvas", "League table, on the Canvas", "Player page, on the Canvas"])
+        XCTAssertEqual(Set(cards.map { $0.frame.minY.rounded() }).count, 1, "They're side by side")
+        XCTAssertTrue(cards[0].isEnabled)
+        XCTAssertFalse(cards[2].isEnabled, "Its picture isn't here yet")
+        XCTAssertTrue(app.buttons["carryOnReply"].firstMatch.exists)
+        app.buttons["1 more on the Canvas"].firstMatch.tap()
+        XCTAssertTrue(app.textFields["Search the Canvas"].firstMatch.waitForExistence(timeout: 5))
+    }
+
+    /// Scrolled, the chat's words stop at the bars: between the buttons at the top there's only the page's own colour.
+    func testNoWordsBehindTheBars() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo", "-appearance", "dark", "-screen", "workspace-scrolled"]
+        app.launch()
+        let pill = app.descendants(matching: .any)["appPill"].firstMatch
+        XCTAssertTrue(pill.waitForExistence(timeout: 20))
+        sleep(3)
+        let picture = XCUIScreen.main.screenshot().image, menu = app.buttons["Your apps"].firstMatch
+        let u = (menu.frame.maxX + pill.frame.minX) / 2 / app.frame.width, bottom = pill.frame.maxY / app.frame.height
+        for v in stride(from: 0.066, to: bottom, by: 0.002) { XCTAssertEqual(colour(picture, u, v), [10, 10, 12, 255], "Something shows between the buttons at \(v)") }
+        let field = app.descendants(matching: .any)["chatField"].firstMatch
+        for v in stride(from: field.frame.maxY / app.frame.height + 0.012, to: 0.999, by: 0.004) { XCTAssertEqual(colour(picture, 0.01, v), [10, 10, 12, 255], "Something shows beside the bottom bar at \(v)") }
+    }
+
+    /// Notifications has a page of its own, also reached from the line over the message box when they're off.
+    func testNotificationsPage() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo", "-appearance", "dark", "-screen", "workspace-no-alerts"]
+        app.launch()
+        let turnOn = app.buttons["Turn on"].firstMatch
+        XCTAssertTrue(turnOn.waitForExistence(timeout: 20))
+        turnOn.tap()
+        XCTAssertTrue(app.buttons["turnOnAlerts"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["notificationsOnPhone"].firstMatch.exists)
+        app.buttons["Back"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["notificationsRow"].firstMatch.waitForExistence(timeout: 5))
+        app.terminate()
+        app.launchArguments = ["-demo", "-appearance", "dark", "-screen", "settings-notifications-on"]
+        app.launch()
+        XCTAssertTrue(app.buttons["testAlert"].firstMatch.waitForExistence(timeout: 20))
+        XCTAssertFalse(app.buttons["turnOnAlerts"].exists)
     }
 
     /// The Canvas finds a thing by its name, its words or its address.

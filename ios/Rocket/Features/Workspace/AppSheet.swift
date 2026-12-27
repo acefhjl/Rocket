@@ -154,8 +154,8 @@ struct AppSheet: View {
                 RKDivider()
             }
             Button { memory = true } label: {
-                RKRow(icon: "thought", title: "Chat memory", value: "\(model.contextPercent(slug))% full",
-                      valueColor: model.contextFraction(slug) >= ChatContext.warnAt ? .need : nil)
+                RKRow(icon: "thought", title: "Chat memory", value: model.contextPercent(slug).map { "\($0)% full" } ?? "\(ChatContext.short(model.contextUsed(slug).tokens)) tokens",
+                      valueColor: (model.contextFraction(slug) ?? 0) >= ChatContext.warnAt ? .need : nil)
             }
             .accessibilityIdentifier("contextMeter")
         }
@@ -217,12 +217,12 @@ struct ChatMemoryPage: View {
         let fraction = ChatContext.fraction(used: used.tokens, window: window)
         RKForm {
             VStack(spacing: 4) {
-                Text("\(model.contextPercent(slug))%").tkFont(46, weight: .bold).kerning(-1.4).monospacedDigit().foregroundStyle(Color.ink)
-                Text("\(ChatContext.short(used.tokens)) of \(ChatContext.short(window)) tokens").tkFont(17).foregroundStyle(Color.soft).monospacedDigit()
+                Text(model.contextPercent(slug).map { "\($0)%" } ?? ChatContext.short(used.tokens)).tkFont(46, weight: .bold).kerning(-1.4).monospacedDigit().foregroundStyle(Color.ink)
+                Text(window.map { "\(ChatContext.short(used.tokens)) of \(ChatContext.short($0)) tokens" } ?? "tokens. Its AI service doesn’t say how much this model reads.").tkFont(17).foregroundStyle(Color.soft).monospacedDigit()
             }
             .frame(maxWidth: .infinity).padding(.top, 10)
             .accessibilityElement(children: .combine)
-            FuelBar(fraction: fraction, tint: fraction >= ChatContext.warnAt ? .need : .ink).padding(.horizontal, 6)
+            if let fraction { FuelBar(fraction: fraction, tint: fraction >= ChatContext.warnAt ? .need : .ink).padding(.horizontal, 6) }
             RKFootnote("Everything the AI reads with each message: its instructions, your rules, this chat and the work done in it. When it's nearly full, the older part is summed up by itself so the chat can go on.")
             if !groups.isEmpty {
                 RKSection {

@@ -94,6 +94,13 @@ final class CanvasWallTests: XCTestCase {
         XCTAssertNil(c.added(by: step("Scoreboard", ok: false)))
         XCTAssertNil(c.added(by: step("Scoreboard", name: "canvas_open")))
         XCTAssertNil(c.added(by: step(nil)))
+
+        // A reply's things: by name until the Canvas was read again, each once, and never something that isn't there.
+        let steps = [step("Scoreboard"), step("League table"), step("scoreboard.png"), step("Old one", ok: false)]
+        XCTAssertEqual(RocketCore.Canvas.placed(by: steps, on: nil, read: false).map(\.title), ["Scoreboard", "League table", "scoreboard.png"])
+        XCTAssertEqual(RocketCore.Canvas.placed(by: steps, on: c, read: false).map { $0.item?.id }, ["1", nil])
+        XCTAssertEqual(RocketCore.Canvas.placed(by: steps, on: c, read: true).map(\.title), ["Scoreboard"])
+        XCTAssertEqual(RocketCore.Canvas.placed(by: steps, on: nil, read: true), [])
     }
 
     func testHowFarAlong() {

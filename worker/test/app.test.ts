@@ -47,7 +47,7 @@ describe('build computer API', () => {
     let broadcast: (e: unknown) => void = () => {}
     const dataBare = bareRepo(root, 'me', 'rocket-data', { 'settings.json': '{}\n' })
     const app = createApp({ root: path.join(root, 'bc'), broadcast: (e) => broadcast(e), remote: (_, repo) => 'file://' + (repo === 'rocket-data' ? dataBare : bare),
-      makeModel: () => fakeModel(seen), allowFileProtocol: true, titles: false })
+      makeModel: () => fakeModel(seen), allowFileProtocol: true, titles: false, finishCheck: false })
     const srv = createServer('s3cret', app)
     broadcast = srv.broadcast
     await new Promise<void>((r) => srv.server.listen(0, r))

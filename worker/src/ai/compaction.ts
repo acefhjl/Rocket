@@ -1,14 +1,30 @@
 /** Rule 46: the same maths as the phone (RocketCore/Compaction.swift). */
-export const DEFAULT_CONTEXT = 128_000
 export const MIN_CONTEXT_TO_BUILD = 64_000
 
-/** Where a long chat gets summed up: 80% of the model's window (or less when the reply needs room), the same line the phone's "Compact now" bar uses. */
+/**
+ * Where a long chat gets summed up: 80% of the model's window, or less when the reply needs room. A window nobody told
+ * is never guessed (27 Dec: "128K" for a model that reads 872K): the chat then goes on until the AI service itself says
+ * it's too long, and is summed up right there (see `tooLong`).
+ */
 export function compactionPoint(context: number | undefined, replyBudget: number, ceiling = Number.MAX_SAFE_INTEGER): number {
-  const ctx = context ?? DEFAULT_CONTEXT
-  return Math.max(0, Math.min(Math.floor((ctx - replyBudget) * 0.9), Math.floor((ctx * 4) / 5), ceiling))
+  if (!context) return ceiling
+  return Math.max(0, Math.min(Math.floor((context - replyBudget) * 0.9), Math.floor((context * 4) / 5), ceiling))
 }
 
-export const canBuild = (context?: number) => (context ?? DEFAULT_CONTEXT) >= MIN_CONTEXT_TO_BUILD
+export const canBuild = (context?: number) => !context || context >= MIN_CONTEXT_TO_BUILD
+
+/** An AI service's answer that the chat is longer than the model reads, with the model's real window when it says it. */
+export function tooLong(e: any): { limit?: number } | undefined {
+  let body = ''
+  try { body = [e?.message, e?.responseBody, e?.data && JSON.stringify(e.data)].filter((x) => typeof x === 'string').join('\n').slice(0, 20_000) } catch { /* odd data */ }
+  if (!/context_length_exceeded|prompt is too long|context (?:window|length|limit)|maximum number of tokens|input (?:is|was) too long|too many (?:input )?tokens|reduce the length/i.test(body)) return undefined
+  // A rate limit talks about tokens too, but is over in a minute.
+  if (/per min|per day|rate.?limit|quota/i.test(body)) return undefined
+  const said = /maximum context length (?:is|of) ([\d,]+)/i.exec(body) ?? /> ([\d,]+) maximum/i.exec(body) ?? /context limit: [\d,+ ]+> ([\d,]+)/i.exec(body)
+    ?? /maximum number of tokens allowed \(?([\d,]+)/i.exec(body) ?? /context (?:window|length|limit) (?:is|of) ([\d,]+)/i.exec(body)
+  const limit = said ? Number(said[1].replace(/,/g, '')) : NaN
+  return limit >= 4000 ? { limit } : {}
+}
 export const protectedBudget = (point: number) => Math.floor(point * 0.35)
 /** Never throws: a missing text counts as empty (a chat from the phone once arrived as {role, content}). */
 export const estimateTokens = (text: string | undefined | null) => Math.max(1, Math.ceil(Buffer.byteLength(String(text ?? ''), 'utf8') / 4))

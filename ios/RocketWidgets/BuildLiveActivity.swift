@@ -13,6 +13,19 @@ private extension BuildActivityAttributes.ContentState {
     var tint: Color { phase == "Needs you" || (finished && phase != "Done") ? Color(red: 0.89, green: 0.64, blue: 0.24) : .white }
 }
 
+private extension ActivityViewContext where Attributes == BuildActivityAttributes {
+    /// What the card can still say. When nothing was heard for half an hour (Rocket was closed), it doesn't go on counting
+    /// as if the work were still going.
+    var now: BuildActivityAttributes.ContentState {
+        guard isStale, !state.finished else { return state }
+        var s = state
+        s.phase = "Open Rocket"
+        s.line = "To see how far it got."
+        s.finished = true
+        return s
+    }
+}
+
 private struct StateIcon: View {
     var state: BuildActivityAttributes.ContentState
     var size: CGFloat = 17
@@ -36,30 +49,31 @@ private struct Elapsed: View {
 struct BuildLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: BuildActivityAttributes.self) { context in
-            LockScreenBuild(name: context.state.name ?? context.attributes.projectName, state: context.state)
+            LockScreenBuild(name: context.state.name ?? context.attributes.projectName, state: context.now)
                 .activityBackgroundTint(Color(red: 0.04, green: 0.04, blue: 0.047).opacity(0.9))
                 .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
-            DynamicIsland {
-                DynamicIslandExpandedRegion(.leading) { StateIcon(state: context.state, size: 21).padding(.leading, 6).padding(.top, 2) }
-                DynamicIslandExpandedRegion(.trailing) { Elapsed(state: context.state, size: 14).foregroundStyle(.secondary).padding(.trailing, 4) }
+            let state = context.now
+            return DynamicIsland {
+                DynamicIslandExpandedRegion(.leading) { StateIcon(state: state, size: 21).padding(.leading, 6).padding(.top, 2) }
+                DynamicIslandExpandedRegion(.trailing) { Elapsed(state: state, size: 14).foregroundStyle(.secondary).padding(.trailing, 4) }
                 DynamicIslandExpandedRegion(.center) {
-                    Text(context.state.name ?? context.attributes.projectName).font(.system(size: 16, weight: .semibold)).lineLimit(1)
+                    Text(state.name ?? context.attributes.projectName).font(.system(size: 16, weight: .semibold)).lineLimit(1)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(context.state.phase).font(.system(size: 14, weight: .medium)).foregroundStyle(context.state.tint)
-                        Text(context.state.line).font(.system(size: 14)).foregroundStyle(.secondary).lineLimit(2)
+                        Text(state.phase).font(.system(size: 14, weight: .medium)).foregroundStyle(state.tint)
+                        Text(state.line).font(.system(size: 14)).foregroundStyle(.secondary).lineLimit(2)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 6)
                 }
             } compactLeading: {
-                StateIcon(state: context.state)
+                StateIcon(state: state)
             } compactTrailing: {
-                if context.state.finished { Text(context.state.phase).font(.system(size: 13, weight: .medium)).lineLimit(1) }
-                else { Elapsed(state: context.state).frame(maxWidth: 44) }
+                if state.finished { Text(state.phase).font(.system(size: 13, weight: .medium)).lineLimit(1) }
+                else { Elapsed(state: state).frame(maxWidth: 44) }
             } minimal: {
-                StateIcon(state: context.state)
+                StateIcon(state: state)
             }
             .keylineTint(.white)
             .widgetURL(URL(string: "rocket://project/\(context.attributes.slug)"))

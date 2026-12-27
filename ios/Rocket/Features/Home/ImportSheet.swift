@@ -32,7 +32,7 @@ struct ImportSheet: View {
                 }
             }
         }
-        .safeAreaBar(edge: .bottom) {
+        .floatingBar(.bottom, into: .sheet) {
             Button {
                 working = true
                 Task {

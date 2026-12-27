@@ -374,36 +374,60 @@ struct InkLine: View {
     }
 }
 
-/// Something Rocket put on the Canvas in this reply, with its picture. It opens right here.
-struct CanvasCard: View {
+/// What Rocket put on the Canvas in this reply: small, side by side, with their names. Each opens right here. A picture
+/// that's still on its way already has its place, so nothing under it moves when it comes.
+struct CanvasCards: View {
     let slug: String
-    let item: CanvasItem
+    let placed: [CanvasPlaced]
+    let message: String
+    @Environment(AppModel.self) private var model
+    private static let most = 3
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            ForEach(placed.prefix(Self.most)) { CanvasCard(slug: slug, thing: $0, place: "\(message)-\($0.id)") }
+            if placed.count > Self.most {
+                Button { model.openTabRequest = .canvas } label: {
+                    Text("+\(placed.count - Self.most)").tkFont(16, weight: .medium).foregroundStyle(Color.soft)
+                        .frame(width: 44, height: CanvasCard.size.height).contentShape(Rectangle())
+                }
+                .buttonStyle(Press())
+                .accessibilityLabel("\(placed.count - Self.most) more on the Canvas")
+            }
+        }
+        .padding(.top, 2)
+    }
+}
+
+private struct CanvasCard: View {
+    let slug: String
+    let thing: CanvasPlaced
     /// Its place in the chat, apart from the one on the Canvas.
     let place: String
     @Environment(CanvasStage.self) private var stage: CanvasStage?
 
+    /// A small phone screen.
+    static let size = CGSize(width: 68, height: 124)
+
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-        Button { stage?.show(item, from: place, radius: 14) } label: {
-            HStack(spacing: 12) {
+        let item = thing.item
+        Button { if let item { stage?.show(item, from: place, radius: 14) } } label: {
+            VStack(spacing: 6) {
                 Group {
-                    if item.hasPicture { CanvasPicture(slug: slug, item: item) }
-                    else { Image(ic: item.kind.symbol).icon(26).foregroundStyle(Color.soft).frame(maxWidth: .infinity, maxHeight: .infinity).background(Color.raised) }
+                    if let item, item.hasPicture { CanvasPicture(slug: slug, item: item, ground: .raised) }
+                    else { Image(ic: item?.kind.symbol ?? "canvas").icon(24).foregroundStyle(item == nil ? Color.faint : Color.soft).frame(maxWidth: .infinity, maxHeight: .infinity).background(Color.raised) }
                 }
-                .frame(width: 62, height: item.section == .screen ? 112 : 62)
+                .frame(width: Self.size.width, height: item.map { $0.section == .screen } ?? true ? Self.size.height : Self.size.width)
                 .clipShape(shape).overlay(shape.strokeBorder(Color.ink.opacity(0.18), lineWidth: 0.5))
                 .canvasPlace(place, stage)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(item.name).tkFont(17, weight: .medium).foregroundStyle(Color.ink).lineLimit(2)
-                    Text("On the Canvas").tkFont(14.5).foregroundStyle(Color.soft)
-                }
-                .multilineTextAlignment(.leading)
-                Spacer(minLength: 0)
+                Text(item?.name ?? thing.title).tkFont(13.5).foregroundStyle(Color.soft).lineLimit(1).minimumScaleFactor(0.85).frame(width: Self.size.width + 10)
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(Press(scale: 0.98))
-        .accessibilityElement(children: .combine)
+        .buttonStyle(Press(scale: 0.97))
+        .disabled(item == nil)
+        .accessibilityLabel("\(item?.name ?? thing.title), on the Canvas")
         .accessibilityIdentifier("canvasCard")
     }
 }

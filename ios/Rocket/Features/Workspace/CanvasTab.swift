@@ -65,7 +65,16 @@ struct CanvasTab: View {
     var body: some View {
         let canvas = model.canvas(slug)
         ZStack {
-            if canvas.items.isEmpty, !built { EmptyCanvas().transition(.opacity) } else { page(canvas).transition(.opacity) }
+            if model.canvases[slug] == nil, !model.demo {
+                VStack(spacing: 0) {
+                    PageNote(text: model.canvasRead[slug] == nil ? nil : "Rocket couldn’t read the Canvas just now. Check your connection.", problem: true)
+                    if model.canvasRead[slug] != nil {
+                        Button("Try again") { model.canvasRead[slug] = nil; Task { await model.loadCanvas(slug) } }
+                            .buttonStyle(CompactCapsuleStyle(height: 44))
+                    }
+                }
+                .frame(maxHeight: .infinity)
+            } else if canvas.items.isEmpty, !built { EmptyCanvas().transition(.opacity) } else { page(canvas).transition(.opacity) }
         }
         .animation(.smooth(duration: 0.3), value: canvas.items.isEmpty)
         .overlay(alignment: .bottomTrailing) { add.padding(.trailing, 14).padding(.bottom, 4) }
@@ -140,8 +149,6 @@ struct CanvasTab: View {
                 .padding(.horizontal, 14).padding(.top, 6).padding(.bottom, 88)
             }
             .scrollIndicators(.hidden)
-            // The bar's own fade does this. iOS's would add a gray band over dark pictures in a light app.
-            .scrollEdgeEffectHidden(true, for: .top)
             .refreshable { await model.loadCanvas(slug) }
             .onChange(of: newest) { _, id in
                 guard let id else { return }
@@ -430,12 +437,14 @@ struct WallTile: View {
 struct CanvasPicture: View {
     let slug: String
     let item: CanvasItem
+    /// What's there until the picture is.
+    var ground: Color = .card
     @Environment(AppModel.self) private var model
     @State private var image: UIImage?
     @State private var missing = false
 
     var body: some View {
-        Color.card
+        ground
             .overlay(alignment: item.section == .screen ? .top : .center) {
                 if let shown = image ?? item.assetRef.flatMap({ CanvasShelf.memory.object(forKey: $0 as NSString) }) {
                     Image(uiImage: shown).resizable().scaledToFill()

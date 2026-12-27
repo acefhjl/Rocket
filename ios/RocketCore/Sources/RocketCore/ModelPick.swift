@@ -9,7 +9,7 @@ public enum ModelPick {
     }
 
     static func pick(_ models: [ProviderModel], hints: [String], minContext: Int) -> ProviderModel? {
-        let usable = models.filter { ($0.contextLength ?? Compaction.defaultContext) >= minContext && $0.supportsTools != false }
+        let usable = models.filter { ($0.contextLength ?? minContext) >= minContext && $0.supportsTools != false }
         for h in hints {
             if let m = usable.filter({ $0.id.lowercased().contains(h) }).sorted(by: { $0.id > $1.id }).first { return m }
         }

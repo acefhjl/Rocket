@@ -15,41 +15,36 @@ extension AppModel {
         UserDefaults.standard.set(contextMeasured, forKey: "contextMeasured")
     }
 
-    /// The selected model's whole context window (OneProvider's list, else its catalog).
-    var contextWindow: Int { ChatContext.window(model: settings.builderModel, listed: buildComputer.models) }
+    /// The selected model's whole context window (its provider's list, else the catalog). Nil when nobody has said it.
+    var contextWindow: Int? { ChatContext.window(model: settings.builderModel, listed: buildComputer.models) }
 
     /// Tokens the next message carries and whether that's the API's count (true) or an estimate.
     func contextUsed(_ slug: String) -> (tokens: Int, measured: Bool) {
-        if demo, ["workspace-context", "workspace-context-detail", "workspace-chat-tools"].contains(LaunchOptions.screen ?? "") { return (Int(Double(contextWindow) * 0.87), true) }
+        if demo, ["workspace-context", "workspace-context-detail", "workspace-chat-tools", "workspace-scrolled"].contains(LaunchOptions.screen ?? "") { return (Int(Double(contextWindow ?? 200_000) * 0.87), true) }
         let m = contextMeasured[chatKey(slug)]
         let fixed = contextParts[slug].map { $0.reduce(0) { $0 + $1.tokens } } ?? 6_000
         return ChatContext.used(measured: m?.first, measuredCount: m?.last ?? 0, visible: visibleThread(slug), fixedParts: fixed)
     }
 
     /// What the context is made of: the last reply's real count split the way the build computer measured it.
-    /// Instructions are what's left of the count (Rocket's own and the AI service's), so the parts add up to it.
+    /// The parts are estimates, scaled so they add up to it.
     func contextBreakdown(_ slug: String) -> [ContextPart]? {
         guard let split = contextSplits[chatKey(slug)], let measured = contextMeasured[chatKey(slug)]?.first, measured > 0 else { return nil }
         let used = contextUsed(slug).tokens
         let since = max(0, used - measured)
-        var chat = split["chat"] ?? 0, work = split["work"] ?? 0, tools = split["tools"] ?? 0, rules = split["rules"] ?? 0
-        let known = chat + work + tools + rules
-        if known > measured {
-            let k = Double(measured) / Double(known)
-            chat = Int(Double(chat) * k); work = Int(Double(work) * k); tools = Int(Double(tools) * k); rules = Int(Double(rules) * k)
-        }
-        let instructions = max(0, measured - chat - work - tools - rules)
-        return [ContextPart(id: "instructions", tokens: instructions), ContextPart(id: "rules", tokens: rules),
-                ContextPart(id: "messages", tokens: chat + since), ContextPart(id: "work", tokens: work), ContextPart(id: "tools", tokens: tools)]
+        let p = ChatContext.parts(split, measured: measured, since: since)
+        guard !p.isEmpty else { return nil }
+        return [ContextPart(id: "instructions", tokens: p["instructions"] ?? 0), ContextPart(id: "rules", tokens: p["rules"] ?? 0),
+                ContextPart(id: "messages", tokens: p["chat"] ?? 0), ContextPart(id: "work", tokens: p["work"] ?? 0), ContextPart(id: "tools", tokens: p["tools"] ?? 0)]
     }
 
-    func contextFraction(_ slug: String) -> Double {
+    func contextFraction(_ slug: String) -> Double? {
         ChatContext.fraction(used: contextUsed(slug).tokens, window: contextWindow)
     }
 
-    /// The one percentage every context meter shows (composer ring, usage menu row, Context Window panel).
-    func contextPercent(_ slug: String) -> Int {
-        Int((contextFraction(slug) * 100).rounded())
+    /// The one percentage every context meter shows; nil when nobody has said how much the model reads.
+    func contextPercent(_ slug: String) -> Int? {
+        contextFraction(slug).map { Int(($0 * 100).rounded()) }
     }
 
     func canCompact(_ slug: String) -> Bool { ChatContext.compactable(visibleThread(slug)) != nil }
@@ -65,6 +60,7 @@ extension AppModel {
         guard await buildComputer.ensureReady(self) else { return }
         busy = true; defer { busy = false }
         do {
+            try await knowModel()
             try await ensureOpen(slug)
             let history: [[String: String]] = part.older.map { m in
                 m.role == .owner ? ["role": "user", "content": m.text] : ["role": "assistant", "content": m.text]
@@ -76,9 +72,15 @@ extension AppModel {
             guard let summary = r["summary"] as? String else { return }
             setChat(slug, key) { $0.compactSummary = summary; $0.compactedThrough = part.throughId }
             if let c = r["costUsd"] as? Double { spent(c) }
-            contextMeasured[key] = nil
-            UserDefaults.standard.set(contextMeasured, forKey: "contextMeasured")
-            // Compacting sums up the chat and its work: the next reply measures again.
+            // Compacting sums up the chat and its work: the next reply measures again. Until then, what the computer still
+            // carries of them, with the parts that go along every time.
+            if let kept = r["tokens"] as? Int, let split = contextSplits[key], let was = contextMeasured[key]?.first {
+                let p = ChatContext.parts(split, measured: was)
+                recordContext(key, slug: slug, tokens: kept + (p["instructions"] ?? 0) + (p["rules"] ?? 0) + (p["tools"] ?? 0))
+            } else {
+                contextMeasured[key] = nil
+                UserDefaults.standard.set(contextMeasured, forKey: "contextMeasured")
+            }
             contextSplits[key] = nil
             UserDefaults.standard.set(contextSplits, forKey: "contextSplits")
         } catch { show(error) }

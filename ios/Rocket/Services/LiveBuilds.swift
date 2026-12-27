@@ -1,5 +1,6 @@
 import Foundation
 import ActivityKit
+import RocketCore
 
 /// Starts, updates and ends the Lock Screen / Dynamic Island card for each running build.
 /// Updates come from the build computer's live events, so they flow while Rocket is open or
@@ -73,12 +74,13 @@ final class LiveBuilds {
         }
     }
 
-    func finish(job: String, ok: Bool, line: String) {
+    func finish(job: String, _ end: RunEnd) {
         guard let a = activities.removeValue(forKey: job) else { return }
         lastUpdate[job] = nil
         var s = a.content.state
-        s.phase = ok ? "Done" : "Didn't work"
-        s.line = Self.short(line)
+        let plan = AlertPlan.ended(project: "", slug: "", job: job, end)
+        s.phase = end.failed ? "Didn't work" : end.ending == .needsOwner ? "Needs you" : end.ending == .unfinished ? "Not finished" : "Done"
+        s.line = Self.short(plan.body)
         s.finished = true
         Task { await a.end(.init(state: s, staleDate: nil), dismissalPolicy: .after(Date().addingTimeInterval(15 * 60))) }
     }

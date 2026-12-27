@@ -17,10 +17,17 @@ extension AppModel {
         guard !demo, let repo = dataRepo else { return }
         if canvases[slug] == nil, let kept = CanvasShelf.canvas(slug) { canvases[slug] = kept }
         // A change made here meanwhile wins: what comes back doesn't have it yet.
-        let changes = canvasChanges[slug]
+        let changes = canvasChanges[slug], asked = Date()
+        defer { canvasRead[slug] = asked }
         guard let c = try? await repo.canvas(slug), canvasSaving[slug, default: 0] == 0, canvasChanges[slug] == changes else { return }
         canvases[slug] = c
         CanvasShelf.keep(c, slug)
+    }
+
+    /// The AI put something on the Canvas just now: its picture is fetched right away, so it's there with the reply.
+    func canvasGrew(_ slug: String) async {
+        await loadCanvas(slug)
+        for item in (canvases[slug]?.items ?? []).suffix(4) where item.addedBy == .agent && item.hasPicture { _ = await canvasThumbnail(slug, item) }
     }
 
     func updateCanvas(_ slug: String, _ message: String, after: (() async -> Void)? = nil, _ change: @escaping (inout RocketCore.Canvas) -> Void) {
@@ -317,6 +324,7 @@ enum CanvasShelf {
     static func canvas(_ slug: String) -> RocketCore.Canvas? {
         (try? Data(contentsOf: file(slug, "json"))).flatMap { try? JSONCoding.decoder.decode(RocketCore.Canvas.self, from: $0) }
     }
+    static func forget(_ slug: String) { try? FileManager.default.removeItem(at: file(slug, "json")) }
     static func keep(_ c: RocketCore.Canvas, _ slug: String) { write(try? JSONCoding.encoder.encode(c), file(slug, "json")) }
 
     static func picture(_ ref: String) async -> UIImage? {

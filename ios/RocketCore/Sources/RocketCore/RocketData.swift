@@ -67,7 +67,8 @@ public struct RocketDataRepo: Sendable {
 
     public func roadmap(_ slug: String) async throws -> Roadmap {
         guard let f = try await api.getFile(owner: owner, repo: Self.name, path: "projects/\(slug)/roadmap.json") else { return Roadmap() }
-        return (try? JSONCoding.decoder.decode(Roadmap.self, from: f.content)) ?? Roadmap()
+        // A file that can't be read isn't an empty plan: the phone keeps showing the one it has.
+        return try JSONCoding.decoder.decode(Roadmap.self, from: f.content)
     }
 
     @discardableResult

@@ -1,9 +1,8 @@
 import SwiftUI
-import UserNotifications
 import RocketCore
 
 /// The pages inside Settings.
-enum SettingsRoute: Hashable { case model, aiProviders, appearance, github, storage, buildComputer, connectors, skills, phone, supabase, allowances, backup }
+enum SettingsRoute: Hashable { case model, aiProviders, appearance, notifications, github, storage, buildComputer, connectors, skills, phone, supabase, allowances, backup }
 
 /// Settings: you, then short groups of rows that each open their own page, then Sign out.
 struct SettingsSheet: View {
@@ -15,7 +14,6 @@ struct SettingsSheet: View {
     @State private var showLeftovers = false
     @State private var showFuel = false
     @State private var showWipe = LaunchOptions.screen == "settings-delete-all"
-    @State private var notifications: String?
 
     static var firstRoute: [SettingsRoute] {
         switch LaunchOptions.screen {
@@ -27,6 +25,7 @@ struct SettingsSheet: View {
         case "settings-skills", "integrations-add-skill", "integrations-skill-search": return [.skills]
         case "settings-phone": return [.phone]
         case "settings-computer": return [.buildComputer]
+        case "settings-notifications", "settings-notifications-on": return [.notifications]
         default: return []
         }
     }
@@ -44,9 +43,12 @@ struct SettingsSheet: View {
         .presentationDetents([.large])
         .task { await model.loadIntegrations() }
         .task { if model.flyCatalog == nil { await model.loadFly() } }
-        .task {
-            let s = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
-            notifications = model.demo || s == .authorized || s == .provisional ? "On" : "Off"
+        .task { await Notifier.shared.look() }
+        // Something asked for one page: back from turning on alerts in Safari, or a line over the message box.
+        .onChange(of: model.settingsPage, initial: true) { _, asked in
+            guard let asked else { return }
+            path = [asked]
+            model.settingsPage = nil
         }
         .sheet(isPresented: $showWipe) { DeleteAllSheet() }
         .sheet(isPresented: $showLeftovers) { LeftoversSheet() }
@@ -64,6 +66,7 @@ struct SettingsSheet: View {
         case .model: ModelSheet(slug: nil, inSettings: true)
         case .aiProviders: AIProvidersPage()
         case .appearance: AppearancePage()
+        case .notifications: NotificationsPage()
         case .github: GitHubPage()
         case .storage: StoragePage()
         case .buildComputer: BuildComputerPage()
@@ -93,9 +96,7 @@ struct SettingsSheet: View {
             RKGroup {
                 link(.appearance) { RKRow(icon: "theme", title: "Appearance", value: AppearancePage.name(appearance.theme)) }
                 RKDivider()
-                Button { if let u = URL(string: UIApplication.openNotificationSettingsURLString) { UIApplication.shared.open(u) } } label: {
-                    RKRow(icon: "bell", title: "Notifications", value: notifications, accessory: .external)
-                }
+                link(.notifications) { RKRow(icon: "bell", title: "Notifications", value: model.canNotify == true ? "On" : "Off", valueColor: model.canNotify == false ? .need : nil) }.accessibilityIdentifier("notificationsRow")
                 RKDivider()
                 link(.phone) { RKRow(icon: "phone", title: "On this iPhone", value: PhoneGroup.on.isEmpty ? "Off" : "\(PhoneGroup.on.count) on") }.accessibilityIdentifier("phoneRow")
             }

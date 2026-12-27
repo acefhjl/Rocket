@@ -16,6 +16,9 @@ on:
         description: Run the app's own tests on a simulator too
         type: boolean
         default: false
+      only:
+        description: Only these tests ("testNotificationsPage testNoWordsBehindTheBars"). Empty = all of them.
+        default: ""
   push:
     branches: [main]
     # The app runs the build computer from the exact commit it was built from, so changes to the worker,
@@ -152,9 +155,13 @@ jobs:
       - name: The app's own tests
         if: inputs.tests && matrix.part == 0
         working-directory: ios
+        env:
+          ONLY: ${{ inputs.only }}
         run: |
           set -o pipefail
+          which=(-skip-testing:RocketUITests/ScreenshotTests/testPhotographEveryScreen)
+          if [[ -n "$ONLY" ]]; then which=(); for t in $ONLY; do which+=("-only-testing:RocketUITests/ScreenshotTests/$t"); done; fi
           xcodebuild -project Rocket.xcodeproj -scheme Rocket -configuration Debug \
             -destination 'platform=iOS Simulator,name=iPhone 17 Pro' ARCHS=arm64 -derivedDataPath build/sim CODE_SIGNING_ALLOWED=NO \
-            -skip-testing:RocketUITests/ScreenshotTests/testPhotographEveryScreen test | tee test.log | grep -E "error:|Test Case|\*\* TEST|Executed" || { tail -40 test.log; exit 1; }
+            "${which[@]}" test | tee test.log | grep -E "error:|Test Case|\*\* TEST|Executed" || { tail -40 test.log; exit 1; }
           grep -q "\*\* TEST SUCCEEDED" test.log

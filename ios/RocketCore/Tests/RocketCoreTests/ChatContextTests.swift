@@ -39,7 +39,9 @@ final class ChatContextTests: XCTestCase {
     func testWindowComesFromTheCatalogWhenTheListHasNone() {
         XCTAssertEqual(ChatContext.window(model: "claude-fable-5", listed: []), 1_000_000)
         XCTAssertEqual(ChatContext.window(model: "claude-haiku-4-5-thinking", listed: []), 200_000)
-        XCTAssertEqual(ChatContext.window(model: "unknown-x", listed: []), Compaction.defaultContext)
+        // Never a guess (27 Dec: "128K" for a model that reads 872K).
+        XCTAssertNil(ChatContext.window(model: "unknown-x", listed: []))
+        XCTAssertNil(ChatContext.fraction(used: 226_000, window: nil))
         XCTAssertEqual(ChatContext.short(1_000_000), "1M"); XCTAssertEqual(ChatContext.short(12_400), "12K"); XCTAssertEqual(ChatContext.short(1_250), "1.2K")
     }
 

@@ -17,7 +17,13 @@ struct PreviewTab: View {
     var body: some View {
         let url = model.previewURLs[project.slug]
         Group {
-            if let url { phone(url) }
+            if model.iphoneOnly.contains(project.slug) {
+                // An iPhone app has no web page to show here: it's installed and opened on the iPhone itself.
+                EmptyStateCard(icon: "phone", title: "It runs on your iPhone", text: model.newestIPA(project.slug) == nil ? "Ask Rocket for an .ipa file, install it, and open it from your Home Screen." : "Install the newest one and open it from your Home Screen.") {
+                    if let ipa = model.newestIPA(project.slug) { FileCard(file: ipa).frame(maxWidth: 300) }
+                }
+            }
+            else if let url { phone(url) }
             else if let page = demoPage { phone(page) }
             else if let state = model.previewState[project.slug] { waiting(state) }
             else {
@@ -27,7 +33,7 @@ struct PreviewTab: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .safeAreaBar(edge: .bottom, spacing: 0) { if let url = url ?? demoPage { tools(url) } }
+        .floatingBar(.bottom, fade: 0) { if let url = url ?? demoPage, !model.iphoneOnly.contains(project.slug) { tools(url) } }
         .task(id: model.buildComputer.isReady) {
             if model.buildComputer.isReady, model.previewURLs[project.slug] == nil, model.previewState[project.slug] == nil, demoPage == nil {
                 await model.startPreview(project.slug)

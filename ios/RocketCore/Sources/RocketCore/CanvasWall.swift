@@ -71,6 +71,20 @@ extension Canvas {
         return items.last { $0.title.lowercased() == title } ?? items.last { bare($0.title) == bare(title) }
     }
 
+    /// Everything a reply put here, each thing once, in the order it came. While this phone hasn't `read` the Canvas since
+    /// that reply, a thing it doesn't know yet is there by name, so its place is ready when its picture comes. After that,
+    /// what isn't here any more is left out.
+    public static func placed(by steps: [ChatStep], on canvas: Canvas?, read: Bool) -> [CanvasPlaced] {
+        var out: [CanvasPlaced] = []
+        for step in steps where step.name == "canvas_add" && step.ok != false {
+            guard let title = step.target, !title.isEmpty else { continue }
+            let item = canvas?.added(by: step)
+            guard item != nil || !read, !out.contains(where: { $0.id == title.lowercased() || item != nil && $0.item?.id == item?.id }) else { continue }
+            out.append(CanvasPlaced(title: title, item: item))
+        }
+        return out
+    }
+
     /// How far along the app is, from its plan. Nil without one.
     public static func standing(_ roadmap: Roadmap) -> String? {
         let steps = roadmap.ordered
@@ -82,6 +96,14 @@ extension Canvas {
             : "\(done) of \(steps.count) \(steps.count == 1 ? "step is" : "steps are") done."
         return [count, now].compactMap { $0 }.joined(separator: " ")
     }
+}
+
+/// Something a reply put on the Canvas. Without `item`, only its name is known so far.
+public struct CanvasPlaced: Identifiable, Equatable, Sendable {
+    public var title: String
+    public var item: CanvasItem?
+    public var id: String { title.lowercased() }
+    public init(title: String, item: CanvasItem?) { self.title = title; self.item = item }
 }
 
 /// What the owner says about one thing on the Canvas, as it goes to the chat. The first line says which thing it is.
