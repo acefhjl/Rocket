@@ -68,8 +68,11 @@ const srv = createServer(secrets, {
     if (method === 'GET' && path === '/status') return { status: 200, body: { version: VERSION, sandbox: process.env.E2B_SANDBOX_ID ?? null, machine: sprite ? 'sprite' : 'e2b', commit: running, ...(sprite ? { info: machineInfo(home), update: updates!.state() } : {}) } }
     // The phone asks for the commit its app was built from; never while a job is working.
     if (sprite && method === 'POST' && path === '/update') {
-      if ([...app.jobs.values()].some((j) => j.status === 'running' || j.status === 'queued')) return { status: 409, body: { error: 'Rocket is working on something; it updates after.' } }
       const commit = String((body as any)?.commit ?? '')
+      if ([...app.jobs.values()].some((j) => j.status === 'running' || j.status === 'queued')) {
+        console.log(`update to ${commit.slice(0, 7)} asked for while working: not now`)
+        return { status: 409, body: { error: 'Rocket is working on something; it updates after.' } }
+      }
       if (commit === running) return { status: 200, body: { updating: false, commit } }
       return updates!.start(commit) ? { status: 202, body: { updating: true, commit } } : { status: 400, body: { error: 'bad commit' } }
     }

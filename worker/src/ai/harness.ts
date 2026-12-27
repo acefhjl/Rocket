@@ -74,7 +74,7 @@ export interface TurnOptions {
   onEvent?: EventSink
   onLedger?: (entry: { model: string; usage: Usage; usd: number; approximate: boolean }) => void
   /** Steering: owner messages sent while this runs, taken at the next step boundary (after the current tool calls). */
-  inbox?: () => string[]
+  inbox?: () => Note[]
   /** The run's history, given again whenever it's replaced; it grows in place, so what a stopped run did isn't lost. */
   onHistory?: (h: HMessage[]) => void
   maxTurns?: number
@@ -83,6 +83,9 @@ export interface TurnOptions {
   ceiling?: number
   now?: () => number
 }
+
+/** Something the owner sent while the AI worked: what the AI reads (with where its photos and files are), and their own words. */
+export interface Note { /** The message in the chat. */ id?: string; text: string; said: string; images?: { mime: string; b64: string }[] }
 
 export interface TurnResult {
   status: 'done' | 'paused_cap' | 'stopped_malformed' | 'stopped_turns' | 'stopped_time'
@@ -291,16 +294,18 @@ async function turnLoop(o: TurnOptions): Promise<TurnResult> {
   const point = compactionPoint(o.model.contextWindow, replyBudget, o.ceiling)
   let nextCompactAt = point
   const takeSteering = () => {
-    const notes = (o.inbox?.() ?? []).map((t) => t.trim()).filter(Boolean)
-    for (const t of notes) {
-      history.push({ role: 'user', provenance: 'owner', text: `${STEERING} (steering; follow it from here on): ${t}` })
-      o.onEvent?.({ type: 'steered', text: t })
+    const notes = o.inbox?.() ?? []
+    for (const n of notes) {
+      history.push({ role: 'user', provenance: 'owner', text: `${STEERING} (steering; follow it from here on): ${n.text}`, ...(n.images?.length ? { images: n.images } : {}) })
+      o.onEvent?.({ type: 'steered', text: n.said })
     }
     return notes.length > 0
   }
   const protTokens = o.protectedParts.reduce((a, p) => a + estimateTokens(p), 0)
   if (protTokens > protectedBudget(point)) o.onEvent?.({ type: 'text', text: 'Your Rules, notes and Remember items are getting long; that slows the AI down and costs more.' })
 
+  // Said before this turn began (while it waited in line, or during the check before it).
+  takeSteering()
   for (let turn = 0; turn < maxTurns; turn++) {
     if (now() - started > (o.maxMs ?? Infinity)) return { status: 'stopped_time', text: lastText, history, writes, costUsd }
 

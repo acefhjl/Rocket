@@ -3,6 +3,33 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { startApp, scripted, bareRepo, show, money } from './helpers.js'
 
+/** The phone opens the storage again every time it reconnects, also while the AI works (27 Dec: a message sent along the way was gone). */
+describe('storage opened again while the AI works', () => {
+  it('keeps what was said and not saved yet', async () => {
+    let go = () => {}
+    const hold = new Promise<void>((r) => { go = r })
+    let steps = 0, first = true
+    const t = await startApp({ model: () => ({ ...scripted([]), step: async () => {
+      if (first) { first = false; return { text: 'Hello.', toolCalls: [], usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, finish: 'stop' as const } }
+      if (++steps === 1) { await hold; return { text: '', toolCalls: [{ id: 'a', name: 'list_files', input: {} }], usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, finish: 'tool_calls' as const } }
+      return { text: 'Done with both.', toolCalls: [], usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, finish: 'stop' as const }
+    } }) })
+    // A chat that's in GitHub already: what's added to it since is what got lost.
+    await t.waitFor((await t.call('POST', '/quick-build', { slug: 'demo', threadId: 'demo', message: 'hi', ...money })).body.jobId)
+    const q = await t.call('POST', '/quick-build', { slug: 'demo', threadId: 'demo', message: 'add the picker', ...money })
+    while (!steps) await new Promise((r) => setTimeout(r, 5))
+    await t.call('POST', `/jobs/${q.body.jobId}/steer`, { text: 'not in yellow', threadId: 'demo' })
+    expect((await t.call('POST', '/data/open', { owner: 'me' })).body).toEqual({ ok: true })
+    go()
+    expect((await t.waitFor(q.body.jobId)).type).toBe('done')
+    const chat = show(t.dataBare, 'HEAD:threads/demo/1.jsonl')
+    expect(chat).toContain('add the picker')
+    expect(chat).toContain('not in yellow')
+    expect(chat).toContain('Done with both.')
+    t.close()
+  })
+})
+
 /** The storage was moved to an organization while this computer had copies from the old address (25 Dec). */
 describe('storage that moved to another account', () => {
   const move = (root: string, name: string) => { fs.mkdirSync(path.join(root, 'club'), { recursive: true }); fs.renameSync(path.join(root, 'me', `${name}.git`), path.join(root, 'club', `${name}.git`)) }

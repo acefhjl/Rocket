@@ -52,6 +52,7 @@ struct CanvasTab: View {
     @State private var pickingFiles = false
     @State private var camera = false
     @State private var writing = LaunchOptions.screen == "canvas-write"
+    @State private var search = ""
     /// What was just added, so the page moves to it.
     @State private var newest: String?
 
@@ -112,7 +113,8 @@ struct CanvasTab: View {
     // MARK: The page
 
     private func page(_ canvas: RocketCore.Canvas) -> some View {
-        let look = canvas.things(in: .look), work = canvas.things(in: .work)
+        let look = canvas.things(in: .look).filter { $0.matches(search) }, work = canvas.things(in: .work).filter { $0.matches(search) }
+        let shots = canvas.things(in: .screen).filter { $0.matches(search) }
         return ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
@@ -122,10 +124,15 @@ struct CanvasTab: View {
                             .fixedSize(horizontal: false, vertical: true)
                             .padding(.horizontal, 6).padding(.top, 8)
                     }
-                    screens(canvas.things(in: .screen)).padding(.top, 20)
+                    if canvas.items.count > 6 || !search.isEmpty {
+                        RKSearch(prompt: "Search the Canvas", text: $search).padding(.top, 16).accessibilityIdentifier("canvasSearch")
+                    }
+                    if search.isEmpty || !shots.isEmpty { screens(shots, searching: !search.isEmpty).padding(.top, 20) }
                     wall(.look, look)
                     wall(.work, work)
-                    if look.isEmpty, work.isEmpty {
+                    if !search.isEmpty {
+                        if look.isEmpty, work.isEmpty, shots.isEmpty { PageNote(text: "Nothing on the Canvas matches “\(search)”.").frame(height: 140) }
+                    } else if look.isEmpty, work.isEmpty {
                         RKFootnote("Add pictures, links and notes that show how it should look and work.").padding(.top, 26)
                     }
                 }
@@ -154,8 +161,8 @@ struct CanvasTab: View {
         return line.isEmpty ? nil : line
     }
 
-    @ViewBuilder private func screens(_ shots: [CanvasItem]) -> some View {
-        let next = model.roadmap(for: slug).ordered.first { $0.status == .inProgress }
+    @ViewBuilder private func screens(_ shots: [CanvasItem], searching: Bool) -> some View {
+        let next = searching ? nil : model.roadmap(for: slug).ordered.first { $0.status == .inProgress }
         let coming = shots.contains { $0.name.lowercased() == next?.title.lowercased() } ? nil : next
         if !shots.isEmpty || built || coming != nil {
             ScrollView(.horizontal) {
@@ -220,12 +227,25 @@ struct CanvasTab: View {
 
     // MARK: Adding
 
+    /// A picture, a link or words from the clipboard.
+    private func paste() {
+        let board = UIPasteboard.general
+        if let data = board.image?.jpegData(compressionQuality: 0.85) {
+            Task { await model.addFile(slug, name: nil, type: .jpeg, data: data) }
+        } else if let words = board.url?.absoluteString ?? board.string, let id = model.addWords(slug, words) {
+            newest = id
+        } else {
+            model.problem = FriendlyError("There’s nothing to paste. Copy a picture, a link or words first.", action: "OK")
+        }
+    }
+
     private var add: some View {
         Menu {
             Button { pickingPhotos = true } label: { Label("Photos", ic: "photo") }
             if UIImagePickerController.isSourceTypeAvailable(.camera) { Button { camera = true } label: { Label("Camera", ic: "camera") } }
             Button { pickingFiles = true } label: { Label("Files", ic: "folder") }
             Button { writing = true } label: { Label("Note or link", ic: "note") }
+            Button { paste() } label: { Label("Paste", ic: "copy") }
         } label: {
             HStack(spacing: 8) { Image(ic: "plus").icon(22); Text("Add").tkFont(17, weight: .semibold) }
                 .foregroundStyle(Color.ink)

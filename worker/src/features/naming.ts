@@ -28,6 +28,13 @@ CHAT: what the owner wants done or answered in this chat, summed up in 3 to 7 pl
 export const VERSION_SYSTEM = `You write one line for an app's history. You get what the owner asked for and what the builder says it did. Say what changed in the app, literally and in plain words, so the owner can find this version again: "Added a dark mode switch", "Fixed the timer stopping early", "Made the pelican's bike red".
 Start with a verb in the past tense. 3 to 9 words, 60 characters at most, in the language the owner writes in. Don't copy the owner's first words, and no file names, quotes, emoji or full stop. Answer with that line only.`
 
+export const TITLE_SYSTEM = `You write the short title that stands at the top of the screen while the builder works on what the owner just asked. You get the end of the chat, with the owner's newest message last. Only title it: don't answer it and don't do what it asks.
+- Say what is being done now, starting with its verb: "Fix movement in Yellow", "Add a dark mode switch", "Find why saving fails". A question is "Explain how scores add up".
+- Name the real thing. When the newest message only says "it", "this" or "the app", take the name from the chat.
+- When the newest message reports a problem, the title is that problem's fix, even if it also says what works now. When it only says to carry on ("now what", "yes", "try again"), the title is the work it carries on with.
+- 2 to 5 words, 30 characters at most, in the language the owner writes in. Not the owner's own first words, no file names, quotes, emoji or full stop.
+Answer with the title only.`
+
 export const NOTE_NAME_LINE = `\nThe item has no name yet. Put this on a line of its own before the summary: NAME: 2 to 6 plain words, Like This, that say literally what the item is. It must not be the item's first words.`
 
 export interface NameMessage { role: 'user' | 'assistant'; text: string }
@@ -94,6 +101,16 @@ export function namingText(messages: NameMessage[], taken: string[] = [], app?: 
   // The app already has its name: the chat's name can say it.
   const inApp = cleanName(app)
   return (inApp ? `${asData('app-this-chat-is-in', inApp)}\n\n` : '') + asData('chat-to-name', said) + (used.length ? `\n\n${asData('names-already-used', used.join('\n'))}\nIf one of those would fit, say what makes this one different.` : '')
+}
+
+/** The end of the chat for a run's title: the newest message says what is being done, the ones before it what "it" is. */
+export function titleText(messages: NameMessage[], app?: string): string {
+  const said = messages.slice(-7).map((m, i, all) => {
+    const text = m.text.trim()
+    return `${m.role === 'user' ? (i === all.length - 1 ? 'Owner, newest message' : 'Owner') : 'Builder'}: ${text.slice(0, m.role === 'user' ? 2000 : 800)}`
+  }).join('\n\n')
+  const inApp = cleanName(app)
+  return (inApp ? `${asData('app-this-chat-is-in', inApp)}\n\n` : '') + asData('chat-to-title', said)
 }
 
 export const versionText = (asked: string, did: string) =>

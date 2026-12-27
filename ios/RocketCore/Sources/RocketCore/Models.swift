@@ -228,13 +228,15 @@ public struct ChatMessage: Codable, Equatable, Identifiable, Hashable, Sendable 
     public var workedMs: Int?
     /// Files the AI sent with this reply (an .ipa, a zip…), kept on Rocket's computer to download.
     public var files: [ChatFile]?
+    /// What the reply's run worked on, in a few words ("Fix movement in Yellow"), written by the AI.
+    public var title: String?
 
     public init(id: String = UUID().uuidString.lowercased(), threadId: String, parentId: String?, role: Role,
                 provenance: Provenance, text: String, commitSha: String? = nil, createdAt: Date = Date(),
-                steps: [ChatStep]? = nil, workedMs: Int? = nil, files: [ChatFile]? = nil) {
+                steps: [ChatStep]? = nil, workedMs: Int? = nil, files: [ChatFile]? = nil, title: String? = nil) {
         self.id = id; self.threadId = threadId; self.parentId = parentId; self.role = role
         self.provenance = provenance; self.text = text; self.commitSha = commitSha; self.createdAt = createdAt
-        self.steps = steps; self.workedMs = workedMs; self.files = files
+        self.steps = steps; self.workedMs = workedMs; self.files = files; self.title = title
     }
 }
 

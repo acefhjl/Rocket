@@ -38,8 +38,12 @@ struct WorkerEvent: Identifiable, Equatable {
     /// The finished run's step list and how long it took (they go on the reply).
     var steps: [ChatStep]?
     var workedMs: Int?
+    /// What the finished run worked on, in a few words.
+    var title: String?
     /// Files the AI sent with the reply.
     var files: [ChatFile]?
+    /// Messages sent while it worked that it never read (their ids).
+    var unread: [String]?
     /// A thought still streaming in (more of it arrives until the step ends).
     var streaming = false
 }
@@ -59,6 +63,8 @@ final class BuildComputer {
     var events: [String: [WorkerEvent]] = [:]
     /// Tool names each running job used (to tell a clone or a plain answer from a new app version).
     var jobTools: [String: [String]] = [:]
+    /// What each running job is working on, in a few words, as the AI put it. A message sent along the way can change it.
+    var jobTitles: [String: String] = [:]
     /// Jobs that build by their nature (play a milestone, publish): they show "Building" from the start.
     var buildJobs: Set<String> = []
     /// True only while the run really changes the app (it has written a file or run a build step, or it is a build job).
@@ -170,6 +176,8 @@ final class BuildComputer {
     /// Failures stay on `status`, which the chat shows with a Try again button.
     func ensureReady(_ app: AppModel) async -> Bool {
         if app.demo { return false }
+        // It was busy when this version of Rocket asked it to update: now it's free, so first the update.
+        if isReady, updateWaiting, runningJob.isEmpty { await setUp(app) }
         if isReady { return true }
         if case .working = status {
             while case .working = status { try? await Task.sleep(for: .milliseconds(400)) }
@@ -276,6 +284,7 @@ final class BuildComputer {
                                     detail: "POST /claim → HTTP \(r.status) \(r.text.prefix(200))")
             }
             // The computer runs exactly the code this app was built from; it updates itself when they differ.
+            updateWaiting = false
             if Self.commit.count == 40, ComputerUpdate.due(Self.commit, failed: UserDefaults.standard.string(forKey: Self.updateFailedKey)),
                let st = try? await call("GET", "/status"), (st["commit"] as? String) != Self.commit {
                 await updateSprite(app)
@@ -298,6 +307,9 @@ final class BuildComputer {
     }
 
     static let updateFailedKey = "bc.updateFailed"
+    /// The computer still runs an older version because it was working when it was asked to update. It was only asked when
+    /// Rocket opened, so it could stay on the old one all evening (27 Dec); now it's asked again as soon as it's free.
+    private(set) var updateWaiting = false
 
     /// Asks for the update again right away, for example when the AI has fixed what stopped it.
     func updateAgain(_ app: AppModel) async {
@@ -326,6 +338,7 @@ final class BuildComputer {
             askedAgain: { self.status = .working("Updating your computer to this version of Rocket. That didn't finish, so Rocket is trying again…") })
         // The version before this one said it was updated a moment before it started again.
         if out == .updated { try? await Task.sleep(for: .seconds(2)); try? await waitForHealth() }
+        updateWaiting = out == .notNow
         guard case .stillOlder(let why) = out else { return }
         UserDefaults.standard.set(ComputerUpdate.failed(Self.commit), forKey: Self.updateFailedKey)
         guard app.problem == nil else { return }
@@ -694,13 +707,13 @@ final class BuildComputer {
     /// The app was deleted: its run no longer shows, now or after a relaunch.
     func forgetRun(_ slug: String) {
         guard let job = runningJob[slug] else { return }
-        runningJob[slug] = nil; jobStarted[job] = nil; events[slug] = nil; jobTools[job] = nil; buildJobs.remove(job)
+        runningJob[slug] = nil; jobStarted[job] = nil; events[slug] = nil; jobTools[job] = nil; jobTitles[job] = nil; buildJobs.remove(job)
         live.finish(job: job, ok: false, line: "Stopped")
     }
 
     /// Signed out or wiped: nothing about past runs stays on the phone.
     func forgetRunning() {
-        runningJob = [:]; jobStarted = [:]; events = [:]; jobTools = [:]; buildJobs = []
+        runningJob = [:]; jobStarted = [:]; events = [:]; jobTools = [:]; jobTitles = [:]; buildJobs = []
         live.endLeftovers(except: [])
     }
 
@@ -710,6 +723,7 @@ final class BuildComputer {
         for run in LiveRun.list(r["jobs"]) where runningJob[run.slug] == nil && !endedJobs.contains(run.id) {
             if let at = run.startedAt { jobStarted[run.id] = at }
             if let thread = run.threadId { app.jobThreads[run.id] = thread }
+            if let title = run.title { jobTitles[run.id] = title }
             track(run.id, for: run.slug, building: run.building)
         }
         await catchUp(app)
@@ -743,6 +757,7 @@ final class BuildComputer {
                 } else {
                     runningJob[slug] = nil
                     jobStarted[job] = nil
+                    jobTitles[job] = nil
                     buildJobs.remove(job)
                     app.jobThreads[job] = nil
                     events[slug]?.removeAll { $0.jobId == job }
@@ -754,6 +769,7 @@ final class BuildComputer {
             // Still working: show every step it took while the phone wasn't listening.
             if !["done", "failed", "stopped"].contains(status) {
                 guard runningJob[slug] == job else { continue }
+                if let title = r["title"] as? String { jobTitles[job] = title }
                 if let steps = ChatStep.list(r["steps"]) { replaceLiveSteps(slug: slug, job: job, steps: steps) }
                 // A question asked while the app was closed gets its Approve card back.
                 if case .waiting(let rid, let hash, let action, _) = CheckIn.read(r),
@@ -774,6 +790,7 @@ final class BuildComputer {
             if status == "done" { obj["status"] = r["result"] } else { obj["message"] = r["error"] as? String ?? "That didn't work." }
             if let d = try? JSONSerialization.data(withJSONObject: obj), let s = String(data: d, encoding: .utf8) { handle(s, app) }
         }
+        app.sendLeftWaiting()
     }
 
     /// The live list for a running job, rebuilt from the job's own step record (questions waiting for you stay).
@@ -891,6 +908,7 @@ final class BuildComputer {
             app.recordRunTools(job: jobId, tools: jobTools.removeValue(forKey: jobId) ?? [])
             app.finishChat(slug: slug, event: ev)
             app.notifyIfAway(slug: slug, job: jobId, done: true, text: ev.text)
+            if updateWaiting { Task { await self.ensureReady(app) } }
         case "step":
             let n = obj["n"] as? Int
             let task = obj["task"] as? String ?? "a step"
@@ -903,12 +921,18 @@ final class BuildComputer {
             worked(&ev, obj)
             app.finishChat(slug: slug, event: ev)
             app.notifyIfAway(slug: slug, job: jobId, done: false, text: ev.text)
+            if updateWaiting { Task { await self.ensureReady(app) } }
         case "context":
             if let n = obj["tokens"] as? Int { app.recordContext((obj["threadId"] as? String) ?? app.chatKey(slug), slug: slug, tokens: n) }
             return
         case "started":
             // It was waiting behind another change; the clock starts now.
             jobStarted[jobId] = Date()
+            return
+        case "titled":
+            guard !endedJobs.contains(jobId), let title = obj["title"] as? String, !title.isEmpty else { return }
+            jobTitles[jobId] = title
+            app.spent(obj["costUsd"] as? Double ?? 0)
             return
         case "phone_request":
             guard let r = PhoneRequest(obj) else { return }
@@ -926,6 +950,7 @@ final class BuildComputer {
             // The live lines were only for the working card; a finished job's lines go, so the list never grows without end.
             events[slug]?.removeAll { $0.jobId == jobId }
             jobStarted[jobId] = nil
+            jobTitles[jobId] = nil
             return
         default:
             // The Lock Screen gets a short line, never a whole thought.
@@ -942,6 +967,8 @@ final class BuildComputer {
     private func worked(_ ev: inout WorkerEvent, _ obj: [String: Any]) {
         ev.steps = ChatStep.list(obj["steps"])
         ev.files = ChatFile.list(obj["files"])
+        ev.unread = obj["unread"] as? [String]
+        ev.title = (obj["title"] as? String) ?? jobTitles[ev.jobId]
         ev.workedMs = (obj["workedMs"] as? Int) ?? jobStarted[ev.jobId].map { Int(Date().timeIntervalSince($0) * 1000) }
     }
 

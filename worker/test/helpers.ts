@@ -55,7 +55,7 @@ export async function startApp(extra: Partial<AppDeps> & { model: () => ModelCli
   const boot = async () => {
     let broadcast: (e: unknown) => void = () => {}
     const app = createApp({ root: path.join(root, 'bc'), broadcast: (e) => broadcast(e), remote: (o, r) => 'file://' + path.join(root, o, `${r}.git`),
-      makeModel: () => extra.model(), allowFileProtocol: true, builtinSkillsDir: path.resolve(__dirname, '../../skills'), ...extra })
+      makeModel: () => extra.model(), allowFileProtocol: true, titles: false, builtinSkillsDir: path.resolve(__dirname, '../../skills'), ...extra })
     const srv = createServer('s3cret', app)
     broadcast = (e) => { events.push(e); srv.broadcast(e) }
     await new Promise<void>((r) => srv.server.listen(0, r))

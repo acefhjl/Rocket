@@ -363,19 +363,27 @@ enum CanvasShelf {
     }
 }
 
-/// The photos that went with a message, kept on this phone so the chat can show them (the chat's own record only says how many).
+/// What went with a message, kept on this phone: small photos for the chat to show (its own record only says how many),
+/// and everything as it was sent, for Edit and Try again.
 enum SentPhotos {
     private final class Box { let list: [UIImage]; init(_ l: [UIImage]) { list = l } }
     private static let memory = NSCache<NSString, Box>()
     private static var folder: URL { FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appending(path: "sent", directoryHint: .isDirectory) }
 
-    static func keep(_ images: [Data], for message: String) async {
+    static func keep(_ images: [Data], _ files: [PickedFile] = [], for message: String) async {
+        guard !images.isEmpty || !files.isEmpty else { return }
         var list: [UIImage] = []
         for d in images { if let i = await CanvasShelf.shrink(d, to: 1000) { list.append(i) } }
-        guard !list.isEmpty else { return }
-        hold(list, for: message)
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        for (n, i) in list.enumerated() { try? i.jpegData(compressionQuality: 0.8)?.write(to: folder.appending(path: "\(message)-\(n).jpg"), options: .atomic) }
+        if !list.isEmpty { hold(list, for: message) }
+        let small = list
+        await Task.detached {
+            let own = folder.appending(path: message, directoryHint: .isDirectory)
+            try? FileManager.default.createDirectory(at: own, withIntermediateDirectories: true)
+            for (n, i) in small.enumerated() { try? i.jpegData(compressionQuality: 0.8)?.write(to: folder.appending(path: "\(message)-\(n).jpg"), options: .atomic) }
+            for (n, d) in images.enumerated() { try? d.write(to: own.appending(path: "photo-\(n)"), options: .atomic) }
+            // The name goes in front of the file's own, so two with the same name both stay.
+            for (n, f) in files.enumerated() { try? f.data.write(to: own.appending(path: "file-\(n)-" + f.name.replacingOccurrences(of: "/", with: "-")), options: .atomic) }
+        }.value
     }
 
     static func hold(_ images: [UIImage], for message: String) { memory.setObject(Box(images), forKey: message as NSString) }
@@ -385,6 +393,29 @@ enum SentPhotos {
         let list = (0..<6).compactMap { UIImage(contentsOfFile: folder.appending(path: "\(message)-\($0).jpg").path) }
         memory.setObject(Box(list), forKey: message as NSString)
         return list
+    }
+
+    /// Everything that went with a message, to send it again; `missing` is what this phone doesn't have any more.
+    static func again(_ message: ChatMessage) async -> (photos: [Data], files: [PickedFile], missing: [String]) {
+        let id = message.id, said = OwnerWords.attached(message.text), held = memory.object(forKey: id as NSString)?.list ?? []
+        return await Task.detached { () -> (photos: [Data], files: [PickedFile], missing: [String]) in
+            let own = folder.appending(path: id, directoryHint: .isDirectory)
+            var photos = (0..<6).compactMap { try? Data(contentsOf: own.appending(path: "photo-\($0)")) }
+            // Sent with an older version: only the smaller copies are here.
+            if photos.isEmpty { photos = (0..<6).compactMap { try? Data(contentsOf: folder.appending(path: "\(id)-\($0).jpg")) } }
+            if photos.isEmpty { photos = held.compactMap { $0.jpegData(compressionQuality: 0.85) } }
+            let names = ((try? FileManager.default.contentsOfDirectory(atPath: own.path)) ?? []).sorted()
+            let files = names.compactMap { n -> PickedFile? in
+                let parts = n.split(separator: "-", maxSplits: 2)
+                guard parts.count == 3, parts[0] == "file", let d = try? Data(contentsOf: own.appending(path: n)) else { return nil }
+                return PickedFile(name: String(parts[2]), data: d)
+            }
+            let missing = said.filter { line in
+                if line.range(of: #"^\d+ photos?$"#, options: .regularExpression) != nil { return photos.isEmpty }
+                return !files.contains { $0.name == line.replacingOccurrences(of: "/", with: "-") }
+            }
+            return (photos, files, missing)
+        }.value
     }
 
     static func clear() {

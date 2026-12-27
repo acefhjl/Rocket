@@ -138,7 +138,7 @@ struct Shell: View {
 
 // MARK: Top bar
 
-/// Your apps, the app you're in (tap it for everything about it), fuel and you.
+/// Your apps, what's being worked on in the app you're in (tap it for everything about the app), fuel and you.
 struct TopBar: View {
     var project: Project?
     var menu: () -> Void
@@ -146,11 +146,11 @@ struct TopBar: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 0) {
             GlassCircle(ic: "menu", size: 48, label: "Your apps", action: menu)
-            Spacer(minLength: 0)
+            Spacer(minLength: 8)
             if let project { pill(project) }
-            Spacer(minLength: 0)
+            Spacer(minLength: 8)
             HStack(spacing: 0) {
                 Button { model.fuelOpen = true } label: {
                     Image(ic: "fuel").icon(24).foregroundStyle(model.fuelLow ? Color.need : Color.ink)
@@ -174,24 +174,33 @@ struct TopBar: View {
 
     private func pill(_ p: Project) -> some View {
         let state = model.state(of: p.slug)
+        let top = WorkTitle.top(app: p.name, task: model.workTitle(p.slug), word: model.signInEnded ? "Sign-in ended" : state.word,
+                                quiet: state.quiet && !model.signInEnded)
         return Button(action: about) {
-            HStack(spacing: 10) {
+            HStack(spacing: 9) {
                 AppThumb(project: p, size: 32)
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(p.name).tkFont(15, weight: .semibold).foregroundStyle(Color.ink).lineLimit(1)
-                    Text(model.signInEnded ? "Sign-in ended" : state.word).tkFont(12.5).lineLimit(1)
-                        .foregroundStyle(model.signInEnded || state.pulse == .need ? Color.need : Color.soft)
-                        .contentTransition(.opacity)
+                    Text(top.title).tkFont(15, weight: .semibold).foregroundStyle(Color.ink).lineLimit(1).minimumScaleFactor(0.86)
+                    // A long app name gives way before the word for how it's doing.
+                    HStack(spacing: 0) {
+                        if let app = top.app { Text(app).lineLimit(1).foregroundStyle(Color.soft) }
+                        if let word = top.word {
+                            Text(top.app == nil ? word : " · " + word).lineLimit(1).fixedSize()
+                                .foregroundStyle(model.signInEnded || state.pulse == .need ? Color.need : Color.soft)
+                        }
+                    }
+                    .tkFont(12.5)
                 }
+                .contentTransition(.opacity)
             }
-            .padding(.leading, 8).padding(.trailing, 18)
+            .padding(.leading, 8).padding(.trailing, 15)
             .frame(height: 48)
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .rocketGlass(Capsule())
-        .frame(maxWidth: 200)
-        .animation(.smooth, value: state.word)
+        .frame(maxWidth: 240)
+        .animation(.smooth, value: top)
         .accessibilityElement(children: .combine)
         .accessibilityHint("Chats, publishing, history and more")
         .accessibilityIdentifier("appPill")
@@ -278,7 +287,8 @@ struct AppDrawer: View {
                 }
                 HStack(spacing: 6) {
                     if let pulse = state.pulse { PulseRing(pulse: pulse) }
-                    Text(state.word).tkFont(14.5).foregroundStyle(state.pulse == .need ? Color.need : Color.soft)
+                    Text(state.pulse == .busy ? model.workTitle(p.slug) ?? state.word : state.word).tkFont(14.5).lineLimit(1)
+                        .foregroundStyle(state.pulse == .need ? Color.need : Color.soft)
                 }
             }
             Spacer(minLength: 4)

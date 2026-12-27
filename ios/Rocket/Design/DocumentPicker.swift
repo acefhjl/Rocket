@@ -89,7 +89,7 @@ extension View {
     }
 }
 
-struct PickedFile: Equatable, Sendable {
+struct PickedFile: Equatable, Sendable, Codable {
     var name: String
     var data: Data
 

@@ -26,6 +26,8 @@ struct Composer: View {
     var canSend: Bool
     /// The project this chat is in, so its thinking level is remembered with it (nil for a new app).
     var slug: String? = nil
+    /// The message being edited: the keyboard comes up for it.
+    var writing: String? = nil
     /// Words only: no + in front (what they're about is already on the screen).
     var plain = false
     /// There's something to send without words (a drawing).
@@ -77,6 +79,11 @@ struct Composer: View {
         .rocketGlass(RoundedRectangle(cornerRadius: 28, style: .continuous), interactive: false)
         .animation(.spring(response: 0.32, dampingFraction: 0.86), value: tall)
         .onChange(of: focused) { _, on in typing?.wrappedValue = on }
+        .onChange(of: writing) { _, id in
+            guard id != nil else { return }
+            // Once the menu it was picked from has closed.
+            Task { try? await Task.sleep(for: .milliseconds(400)); focused = true }
+        }
         .photosPicker(isPresented: $pickingPhotos, selection: $photoItems, maxSelectionCount: 6, selectionBehavior: .ordered, matching: .images)
         .onChange(of: photoItems) { _, items in
             guard !items.isEmpty else { return }

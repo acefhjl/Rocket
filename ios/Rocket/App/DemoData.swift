@@ -89,9 +89,10 @@ extension AppModel {
                         text: "Got it. I've looked around and written a plan in five pieces, starting with the scoreboard."),
         ]
         // Home and the chat show Club Scores building, with its live lines (the screens' building state).
-        if ["home", "workspace", "workspace-model-menu"].contains(LaunchOptions.screen ?? "") {
+        if ["home", "apps", "workspace", "workspace-model-menu"].contains(LaunchOptions.screen ?? "") {
             buildComputer.runningJob["club-scores"] = "demo-job"
             buildComputer.buildJobs.insert("demo-job")
+            buildComputer.jobTitles["demo-job"] = "Add player stats pages"
             buildComputer.events["club-scores"] = [
                 "Read the saved matches", "Worked out goals and assists", "Writing src/PlayerPage.tsx",
             ].map { WorkerEvent(type: "text", text: $0, jobId: "demo-job") }
@@ -99,12 +100,25 @@ extension AppModel {
                 ChatMessage(threadId: "club-scores", parentId: nil, role: .owner, provenance: .owner, text: "Build the player stats next."),
             ]
         }
+        // A message with a photo that Rocket is working on: it can be edited meanwhile.
+        if ["workspace-edit", "workspace-editing"].contains(LaunchOptions.screen ?? ""),
+           let table = DemoData.canvas.items.first(where: { $0.id == "demo-table" }), let shot = DemoData.canvasPicture(table) {
+            buildComputer.runningJob["club-scores"] = "demo-job"
+            buildComputer.jobTitles["demo-job"] = "Match the league table"
+            buildComputer.events["club-scores"] = [WorkerEvent(type: "text", text: "Looking at your picture", jobId: "demo-job")]
+            threads["club-scores"] = [
+                ChatMessage(threadId: "club-scores", parentId: nil, role: .owner, provenance: .owner, text: "Add a league table"),
+                ChatMessage(threadId: "club-scores", parentId: nil, role: .assistant, provenance: .agent, text: "The league table is on the first screen now, under the scoreboard.", workedMs: 95_000, title: "Add a league table"),
+                ChatMessage(id: "demo-edit", threadId: "club-scores", parentId: nil, role: .owner, provenance: .owner, text: "Make the table match this\n📎 1 photo"),
+            ]
+            SentPhotos.hold([shot], for: "demo-edit")
+        }
         if LaunchOptions.screen == "workspace-ready" {
             threads["club-scores"]! += [
                 ChatMessage(threadId: "club-scores", parentId: nil, role: .owner, provenance: .owner, text: "Build the player stats next."),
                 ChatMessage(threadId: "club-scores", parentId: nil, role: .assistant, provenance: .agent,
                             text: "Each player now has a page with goals, assists and matches played, worked out from your saved matches.\n\nSaved as a checkpoint (4be1c0a).",
-                            commitSha: "4be1c0a9d2ffffff"),
+                            commitSha: "4be1c0a9d2ffffff", workedMs: 411_000, title: "Add player stats pages"),
             ]
         }
         if LaunchOptions.screen == "workspace-steer" {

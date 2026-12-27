@@ -48,6 +48,12 @@ extension CanvasItem {
         guard let host = url.flatMap({ URLComponents(string: $0)?.host }) else { return nil }
         return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
     }
+
+    /// Whether every word of a search is in it: its name, a note's words, a link's address or what Rocket wrote about it.
+    public func matches(_ search: String) -> Bool {
+        let all = [title, text, url, summary].compactMap { $0 }.joined(separator: "\n").lowercased()
+        return search.lowercased().split(whereSeparator: \.isWhitespace).allSatisfy { all.contains($0) }
+    }
 }
 
 extension Canvas {
