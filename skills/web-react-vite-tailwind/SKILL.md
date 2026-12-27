@@ -1,7 +1,9 @@
 ---
 name: web-react-vite-tailwind
-description: How Rocket builds web apps with React, Vite, TypeScript and Tailwind in the starter project. Use for any screen, component or styling work.
+description: How Rocket builds web apps with React, Vite, TypeScript and Tailwind in the starter project. Use when you build or restyle screens of a web app; not for iPhone apps in Swift.
 license: MIT
+metadata:
+  for: web
 ---
 # Web apps with React, Vite and Tailwind
 

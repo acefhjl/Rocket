@@ -481,6 +481,16 @@ export const PLAIN_PROBLEM: Record<ProviderProblem, string> = {
 }
 
 /**
+ * A refused key on the Fly.io computer. The key is kept by Fly.io, so a new one saved in Rocket never reaches it; and
+ * Fly.io itself answers 401 when it doesn't recognize the computer. What was said tells the two apart.
+ */
+export function keyRefusedAtFly(e: any): string {
+  const raw = e?.data?.error?.message ?? e?.data?.error ?? e?.message
+  const said = (typeof raw === 'string' ? raw : '').replace(/\s+/g, ' ').trim().slice(0, 120)
+  return `OneProvider or Fly.io refused the key${said ? ` (“${said}”)` : ''}. Rocket's computer uses the copy kept by Fly.io, not the one saved in Rocket. If you changed the key, change it on fly.io too, under Connectors.`
+}
+
+/**
  * What to tell the owner when a job's AI call failed: which model, what the service said and how many times it was tried.
  * Undefined when it isn't a service problem (the caller keeps its own wording).
  */

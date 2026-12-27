@@ -586,11 +586,14 @@ final class BuildComputer {
     }
 
     private func waitForHealth() async throws {
-        for _ in 0..<30 {
-            if let req = try? request("GET", "/health"), let r = try? await URLSessionTransport().send(req), r.ok { return }
-            try await Task.sleep(for: .seconds(2))
-        }
-        throw FriendlyError("Your build computer started but isn't answering.")
+        let ok = try await ComputerWake.wait(ask: {
+            guard var req = try? self.request("GET", "/health") else { return false }
+            req.timeoutInterval = ComputerWake.oneAsk
+            return (try? await URLSessionTransport().send(req))?.ok == true
+        }, sleep: { try await Task.sleep(for: .seconds($0)) }, slow: {
+            if self.onSprite, case .working = self.status { self.status = .working(ComputerWake.waking) }
+        })
+        guard ok else { throw FriendlyError(onSprite ? ComputerWake.silent : "Your build computer started but isn't answering.") }
     }
 
     /// While busy, keep the sandbox alive: URL traffic alone doesn't extend E2B's timeout (rule 2).

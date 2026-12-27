@@ -401,6 +401,6 @@ export function connectorsPrompt(connected: ConnectedEntry[], root: string): str
   if (!shown.length) return undefined
   const lines = shown.slice(0, 40).map((c) => `- ${c.name}${c.account ? ` (${c.account})` : ''}: ${c.gatewayBaseUrl}${c.usage ? `\n  ${c.usage.split('\n').filter((l) => l.trim()).slice(0, 4).join('\n  ')}` : ''}`)
   return `# Connected services
-The owner connected these services through Fly.io. Call them from your command tool with curl at the address shown, followed by the service's own API path. The gateway adds the owner's key, so never send an Authorization header or ask for a key. ${root}/list lists them all. Before anything that sends a message, spends money, deletes something or changes data outside this project, ask the owner in your reply first.
+The owner connected these services through Fly.io. Call them from your command tool with curl at the address shown, followed by the service's own API path. The gateway adds the owner's key, so never send an Authorization header or ask for a key. ${root}/list lists them all. The owner's own GitHub repositories are part of the job: commit, push, start their builds and download what they made without asking. Before anything else that sends a message, spends money, deletes something or changes data outside this project, ask the owner in your reply first.
 ${lines.join('\n')}`
 }

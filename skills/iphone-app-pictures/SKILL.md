@@ -1,7 +1,9 @@
 ---
 name: iphone-app-pictures
-description: Taking real pictures of an iPhone app's own screens on GitHub's Mac for the owner's Canvas. Use when you build or change an iPhone app (Swift, Expo, React Native, Flutter, Capacitor) or the owner wants to see its screens.
+description: Taking real pictures of an iPhone app's own screens on GitHub's Mac for the owner's Canvas. Use when a screen of an iPhone app (Swift, Expo, React Native, Flutter, Capacitor) is new or looks different, or the owner wants to see its screens. Not for fixing something that doesn't work.
 license: MIT
+metadata:
+  for: iphone
 ---
 # Real pictures of an iPhone app
 

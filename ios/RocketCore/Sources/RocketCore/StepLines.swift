@@ -44,11 +44,31 @@ public enum StepLines {
     /// characters: opening "Worked 10s" on it showed an empty box (26 Dec).
     public static func shown(_ steps: [ChatStep]) -> [ChatStep] {
         steps.filter { !isBlank($0) }.map { s in
-            guard s.kind != "tool", let text = s.text, text.contains("<!--") else { return s }
+            guard s.kind != "tool", var text = s.text else { return s }
+            if text.contains("<!--") {
+                text = text.replacingOccurrences(of: #"<!--[\s\S]*?-->"#, with: "", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
             var s = s
-            s.text = text.replacingOccurrences(of: #"<!--[\s\S]*?-->"#, with: "", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
+            s.text = s.kind == "thought" ? tidyThought(text) : text
             return s
         }
+    }
+
+    /// Some models' thinking is bare headings with nothing between them ("**Planning the fix****Checking the tools**"),
+    /// which read as one line with stray asterisks. Rocket's computer tidies new ones (tidyThinking in harness.ts, the
+    /// same rule); this is for replies saved before that. Of nothing but headings, the latest says what the AI was doing.
+    public static func tidyThought(_ text: String) -> String {
+        guard text.contains("**") else { return text }
+        var t = text.replacingOccurrences(of: "[\u{200B}\u{2060}\u{FEFF}]", with: "", options: .regularExpression)
+        while true {
+            let next = t.replacingOccurrences(of: #"(?m)^(\*\*[^*`\n]+)\*{4}(?=[\p{L}\p{N}])"#, with: "$1**\n\n**", options: .regularExpression)
+            if next == t { break }
+            t = next
+        }
+        t = t.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = t.components(separatedBy: "\n\n").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let headings = parts.allSatisfy { $0.range(of: #"^\*\*[^*\n]+\*\*$"#, options: .regularExpression) != nil }
+        return parts.count > 1 && headings ? parts[parts.count - 1] : t
     }
 
     /// Nothing a reader would see. It stops at the first visible character, so it's cheap on a long thought.

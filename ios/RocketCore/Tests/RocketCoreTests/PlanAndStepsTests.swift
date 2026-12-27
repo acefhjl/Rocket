@@ -43,6 +43,14 @@ final class PlanAndStepsTests: XCTestCase {
         XCTAssertEqual(StepLines.shown(steps), [ChatStep(kind: "thought", text: "**Checking the files**"), steps[2]])
     }
 
+    func testThoughtsThatAreOnlyHeadingsShowTheLatest() {
+        XCTAssertEqual(StepLines.tidyThought("\u{200B}**Planning picker fix scope****Checking local build tools**"), "**Checking local build tools**")
+        XCTAssertEqual(StepLines.tidyThought("**One****Two****Three**\n\nThe picker closes too early."), "**One**\n\n**Two**\n\n**Three**\n\nThe picker closes too early.")
+        for same in ["2 **** 3 and `a****b`", "The *file* is **big**.", "**One**", "👩‍💻 **Big**"] { XCTAssertEqual(StepLines.tidyThought(same), same) }
+        XCTAssertEqual(StepLines.shown([ChatStep(kind: "thought", text: "**A****B**"), ChatStep(kind: "note", text: "**A****B**")]),
+                       [ChatStep(kind: "thought", text: "**B**"), ChatStep(kind: "note", text: "**A****B**")])
+    }
+
     private func m(_ id: String, _ text: String, _ at: TimeInterval, _ role: Role = .owner) -> ChatMessage {
         ChatMessage(id: id, threadId: "x", parentId: nil, role: role, provenance: role == .owner ? .owner : .agent, text: text, createdAt: Date(timeIntervalSince1970: at))
     }

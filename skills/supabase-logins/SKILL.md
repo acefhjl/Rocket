@@ -2,6 +2,8 @@
 name: supabase-logins
 description: Apps with logins and saved data on rocket-apps (Supabase). Use when an app needs accounts, sharing between people, or data that must survive a new phone.
 license: MIT
+metadata:
+  for: web
 ---
 # Apps with logins on Supabase
 

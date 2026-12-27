@@ -2,6 +2,8 @@
 name: games
 description: Small browser games with a canvas or DOM, touch controls and a steady frame loop. Use when the owner asks for a game.
 license: MIT
+metadata:
+  for: web
 ---
 # Games
 

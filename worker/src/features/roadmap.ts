@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { asData } from '../ai/harness.js'
 
 /**
  * The Roadmap (rules 21-28). Stored per project in rocket-data at projects/<slug>/roadmap.json,
@@ -192,6 +193,15 @@ function noSuch(ms: Milestone[], ref: unknown): Error {
  * Milestone tools for one planning turn. Collects operations; the caller saves them.
  * Results are short plain text; card text the agent wrote comes back as data.
  */
+/** The Plan tab as it is now, for the AI: titles and how each is doing (milestone_list has the descriptions). */
+export function planPrompt(r: Roadmap): string {
+  const ms = [...r.milestones].sort((a, b) => a.position - b.position)
+  if (!ms.length) return 'The Plan tab is empty.'
+  const shown = ms.slice(0, 60)
+  return asData('plan-tab', `${ms.length} step${ms.length === 1 ? '' : 's'}. milestone_list adds their descriptions; the number or the id works in the milestone tools.\n` +
+    shown.map((m, i) => `${i + 1}. [${m.id.slice(0, 8)}] ${m.status}: ${m.title}`).join('\n') + (ms.length > shown.length ? `\n(${ms.length - shown.length} more)` : ''))
+}
+
 export class MilestoneToolbox {
   ops: RoadmapOp[] = []
   counts: RoadmapCounts = { added: 0, updated: 0, deleted: 0 }

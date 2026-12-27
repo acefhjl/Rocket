@@ -1,4 +1,4 @@
-import type { HMessage } from '../ai/harness.js'
+import { STEERING, type HMessage } from '../ai/harness.js'
 
 /** One chat of a project (projects/<slug>/chats.json in rocket-data). The first chat's id is the project slug. */
 export interface ChatEntry {
@@ -67,6 +67,55 @@ export function cleanHistory(raw: unknown, max = 200): HMessage[] {
     else if (role === 'assistant') out.push({ role: 'assistant', text } as HMessage)
   }
   return out
+}
+
+/**
+ * An owner message as both sides know it. The phone adds a "📎 1 photo" line to what it shows, and keeps a message sent
+ * while the AI worked as "Steering: …" (the saved history has that one inside the reply it was sent to). Comparing them
+ * as they were made the AI forget everything it had read and done after each photo and each such message (26 Dec).
+ */
+const plainWords = (text: string) => text.split('\n').filter((l) => !l.startsWith('📎 ')).join('\n').trim()
+const isSteering = (text: string) => text.startsWith('Steering: ') || text.startsWith(STEERING)
+const isOwner = (m: HMessage): m is HMessage & { role: 'user' } => m.role === 'user' && m.provenance === 'owner' && !isSteering(m.text)
+
+/**
+ * The saved working history, when this is still the chat it was saved for. Messages this computer never got are added
+ * to it; when the owner took back the latest ones (Edit, Try again), it goes back to before those. Undefined when it's
+ * another chat now (Compact, a first message edited).
+ */
+export function continued(saved: HMessage[], owners: string[], phone: HMessage[]): HMessage[] | undefined {
+  const was = owners.filter((t) => !isSteering(t)).map(plainWords)
+  const at = phone.flatMap((m, i) => (isOwner(m) ? [i] : []))
+  const now = phone.filter(isOwner).map((m) => plainWords(m.text))
+  // The latest 20 are enough: a very long chat loses its oldest messages on the way.
+  const same = (i: number, j: number) => {
+    const a = was.slice(Math.max(0, i - 20), i), b = now.slice(Math.max(0, j - 20), j)
+    return a.length > 0 && a.length === b.length && a.every((t, k) => t === b[k])
+  }
+  for (let j = now.length; j > 0; j--) if (same(was.length, j)) return at[j] === undefined ? saved : [...saved, ...phone.slice(at[j])]
+  const mine = saved.flatMap((m, i) => (isOwner(m) ? [i] : []))
+  for (let back = 1; back < was.length; back++) {
+    if (!same(was.length - back, now.length)) continue
+    // An older message that was already summed up can't be taken out again.
+    const first = mine[mine.length - back]
+    return first ? saved.slice(0, first) : undefined
+  }
+  return undefined
+}
+
+/** The history of a reply that was stopped or failed, as a chat an AI service accepts: every tool call has a result, and it ends with a reply. */
+export function endedEarly(h: HMessage[]): HMessage[] {
+  const answered = new Set(h.flatMap((m) => (m.role === 'tool' ? [m.toolCallId] : [])))
+  const out: HMessage[] = []
+  for (let i = 0; i < h.length; i++) {
+    const m = h[i]
+    out.push(m)
+    if (m.role !== 'assistant' || !m.toolCalls?.length) continue
+    while (h[i + 1]?.role === 'tool') out.push(h[++i])
+    for (const c of m.toolCalls) if (!answered.has(c.id)) out.push({ role: 'tool', toolCallId: c.id, toolName: c.name, result: 'Stopped before this finished.', isError: true })
+  }
+  const note = '(This reply was stopped before it was finished.)'
+  return [...out, { role: 'assistant', text: note }]
 }
 
 export const forkBranch = (id: string) => `rocket-fork-${id.slice(0, 12)}`
