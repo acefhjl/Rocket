@@ -16,6 +16,9 @@ struct WorkerEvent: Identifiable, Equatable {
     var costUsd: Double?
     var threadId: String?
     var replyId: String?
+    /// How the run ended, when the computer checked it (RunEnding), and what's still open.
+    var ending: String?
+    var left: String?
     /// The API's token count for this chat after the reply (context meter).
     var contextTokens: Int?
     /// What that count is made of (chat, work, tools, rules), estimated by the build computer.
@@ -46,6 +49,21 @@ struct WorkerEvent: Identifiable, Equatable {
     var unread: [String]?
     /// A thought still streaming in (more of it arrives until the step ends).
     var streaming = false
+
+    /// How the run ended, for the Lock Screen and the notification.
+    var end: RunEnd { RunEnd(failed: type == "failed", text: text, title: title, ending: ending.flatMap(RunEnding.init), left: left) }
+}
+
+extension KnownModels {
+    private static let key = "knownModels"
+    /// As they were when Rocket was last open.
+    static let saved: KnownModels = LaunchOptions.demo ? KnownModels()
+        : UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode(KnownModels.self, from: $0) } ?? KnownModels()
+    var all: [ProviderModel] { own + fly }
+    func save() {
+        guard !LaunchOptions.demo, let d = try? JSONEncoder().encode(self) else { return }
+        UserDefaults.standard.set(d, forKey: Self.key)
+    }
 }
 
 /// The phone's side of the build computer (build step 2): creates, wakes and talks to it.
@@ -79,6 +97,7 @@ final class BuildComputer {
             UserDefaults.standard.set(runningJob, forKey: "bc.runningJob")
             // The screenshot run shows a build without a Lock Screen card or a notification prompt.
             guard !LaunchOptions.demo else { return }
+            StayAwake.shared.working = !runningJob.isEmpty
             for (slug, job) in runningJob where oldValue[slug] != job {
                 live.start(job: job, slug: slug, project: projectName?(slug) ?? slug, since: jobStarted[job])
                 Notifier.shared.askOnce()
@@ -90,10 +109,12 @@ final class BuildComputer {
     @ObservationIgnored private var endedJobs: Set<String> = []
     /// Set by the app so the Lock Screen card shows the project's name.
     @ObservationIgnored var projectName: ((String) -> String?)?
-    var models: [ProviderModel] = []
-    /// OneProvider's models, and those of AI providers connected through Fly.io; `models` is both.
-    private(set) var oneProviderModels: [ProviderModel] = []
-    var flyModels: [ProviderModel] = [] { didSet { models = oneProviderModels + flyModels } }
+    /// OneProvider's models, and those of AI providers connected through Fly.io. The last lists are kept on the phone, so
+    /// what a model reads, costs and where it's reached is known the moment Rocket opens, also before (or without) fresh ones.
+    var models: [ProviderModel] = KnownModels.saved.all
+    var known = KnownModels.saved { didSet { models = known.all; known.save() } }
+    var oneProviderModels: [ProviderModel] { known.own }
+    var flyModels: [ProviderModel] { known.fly }
     /// Why the model list couldn't load (shown in the model picker with Try again).
     var modelsProblem: String?
     /// Why the computer can't save to rocket-data on GitHub, or nil when it can.
@@ -434,8 +455,7 @@ final class BuildComputer {
             for i in applied.indices where app.settings.planOnlyModels.contains(applied[i].id) {
                 applied[i].supportsTools = false
             }
-            oneProviderModels = applied
-            models = applied + flyModels
+            known.own = KnownModels.filled(applied, from: known.own)
             let builderGone = app.settings.builderModel.map { id in applied.first { $0.id == id }?.supportsTools == false } ?? false
             // One model does everything, the one the owner picked (no hidden helper model for small jobs).
             if app.settings.builderModel == nil || builderGone {
@@ -708,7 +728,7 @@ final class BuildComputer {
     func forgetRun(_ slug: String) {
         guard let job = runningJob[slug] else { return }
         runningJob[slug] = nil; jobStarted[job] = nil; events[slug] = nil; jobTools[job] = nil; jobTitles[job] = nil; buildJobs.remove(job)
-        live.finish(job: job, ok: false, line: "Stopped")
+        live.finish(job: job, RunEnd(failed: true, text: "Stopped"))
     }
 
     /// Signed out or wiped: nothing about past runs stays on the phone.
@@ -761,7 +781,8 @@ final class BuildComputer {
                     buildJobs.remove(job)
                     app.jobThreads[job] = nil
                     events[slug]?.removeAll { $0.jobId == job }
-                    live.finish(job: job, ok: true, line: "Finished")
+                    let last = app.threads[chat]?.last { $0.role == .assistant }
+                    live.finish(job: job, RunEnd(failed: false, text: last?.text ?? "Its reply is in the chat.", ending: last?.ending.flatMap(RunEnding.init), left: last?.left))
                 }
                 continue
             } catch { continue }
@@ -844,6 +865,7 @@ final class BuildComputer {
                 ev.output = e["output"] as? String
                 jobTools[jobId, default: []].append(tool)
                 ev.text = RunOutcome.stepLabel(tool: tool, ok: ev.ok, detail: e["detail"] as? String ?? "")
+                if tool == "canvas_add", ev.ok { Task { await app.canvasGrew(slug) } }
             case "thinking.delta":
                 // The AI is thinking right now: its words go into the live thought as they arrive.
                 let piece = e["text"] as? String ?? ""
@@ -897,7 +919,6 @@ final class BuildComputer {
             ev.costUsd = obj["costUsd"] as? Double
             ev.threadId = obj["threadId"] as? String
             ev.replyId = obj["replyId"] as? String
-            ev.contextTokens = obj["contextTokens"] as? Int
             // "split" when the end is read back from the job after the phone was asleep.
             ev.contextSplit = ((obj["contextSplit"] ?? obj["split"]) as? [String: Any])?.compactMapValues { ($0 as? Int) ?? ($0 as? Double).map { Int($0) } }
             ev.plan = obj["plan"] as? Bool ?? false
@@ -907,7 +928,7 @@ final class BuildComputer {
             worked(&ev, obj)
             app.recordRunTools(job: jobId, tools: jobTools.removeValue(forKey: jobId) ?? [])
             app.finishChat(slug: slug, event: ev)
-            app.notifyIfAway(slug: slug, job: jobId, done: true, text: ev.text)
+            app.tell(slug: slug, job: jobId, ev.end)
             if updateWaiting { Task { await self.ensureReady(app) } }
         case "step":
             let n = obj["n"] as? Int
@@ -920,7 +941,7 @@ final class BuildComputer {
             ev.text = obj["message"] as? String ?? "That didn't work."
             worked(&ev, obj)
             app.finishChat(slug: slug, event: ev)
-            app.notifyIfAway(slug: slug, job: jobId, done: false, text: ev.text)
+            app.tell(slug: slug, job: jobId, ev.end)
             if updateWaiting { Task { await self.ensureReady(app) } }
         case "context":
             if let n = obj["tokens"] as? Int { app.recordContext((obj["threadId"] as? String) ?? app.chatKey(slug), slug: slug, tokens: n) }
@@ -946,7 +967,7 @@ final class BuildComputer {
         }
         switch type {
         case "done", "failed":
-            live.finish(job: jobId, ok: type == "done", line: ev.text)
+            live.finish(job: jobId, ev.end)
             // The live lines were only for the working card; a finished job's lines go, so the list never grows without end.
             events[slug]?.removeAll { $0.jobId == jobId }
             jobStarted[jobId] = nil
@@ -968,6 +989,9 @@ final class BuildComputer {
         ev.steps = ChatStep.list(obj["steps"])
         ev.files = ChatFile.list(obj["files"])
         ev.unread = obj["unread"] as? [String]
+        ev.ending = obj["ending"] as? String
+        ev.left = obj["left"] as? String
+        ev.contextTokens = obj["contextTokens"] as? Int
         ev.title = (obj["title"] as? String) ?? jobTitles[ev.jobId]
         ev.workedMs = (obj["workedMs"] as? Int) ?? jobStarted[ev.jobId].map { Int(Date().timeIntervalSince($0) * 1000) }
     }

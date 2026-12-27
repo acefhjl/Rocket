@@ -714,6 +714,12 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
   }
 
   /** What the AI knows about the owner's Preview tab, so it never starts a second one or sends the owner elsewhere. */
+  /** An app that only runs on an iPhone: there's no web page to preview. */
+  async function iphoneOnly(slug: string): Promise<boolean> {
+    const kinds = await projectKinds(projectDir(slug))
+    return !!kinds.iphone && !kinds.web
+  }
+
   function previewPrompt(slug: string): string {
     if (!d.localCommands) return ''
     const local = d.previews?.localUrl?.(slug)
@@ -1368,7 +1374,7 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
         if (erased.has(slug) || (await data?.projectDeleted(slug))) return { status: 410, body: { error: 'This project was deleted.' } }
         await openProject(owner, repo, slug, a.branch)
         if (data) await data.refresh()
-        return { status: 200, body: { ok: true, preview: d.previews?.url(slug) ?? null } }
+        return { status: 200, body: { ok: true, preview: d.previews?.url(slug) ?? null, iphoneOnly: await iphoneOnly(slug) } }
       }
 
       // Delete project: this computer's copies of it go (its folder, its chats' work, Canvas files, files it sent).
@@ -1627,6 +1633,8 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
       if (method === 'POST' && m) {
         if (!d.previews) return { status: 503, body: { error: 'Previews aren\'t available on this build computer.' } }
         const slug = m[1]
+        // Nothing to show here, and asking the AI for a web page isn't the answer: it's installed and opened on the iPhone.
+        if (await iphoneOnly(slug)) return { status: 200, body: { iphoneOnly: true } }
         try {
           const r = await d.previews.ensure(slug)
           await d.previews.sync(slug, projectDir(slug))

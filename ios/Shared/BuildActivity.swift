@@ -4,7 +4,7 @@ import ActivityKit
 /// A running build, shown on the Lock Screen and in the Dynamic Island.
 struct BuildActivityAttributes: ActivityAttributes {
     struct ContentState: Codable, Hashable {
-        /// "Building", "Needs you", "Done", "Didn't work"
+        /// "Building", "Needs you", "Done", "Not finished", "Didn't work"
         var phase: String
         /// The latest line, like "✓ write file index.html".
         var line: String

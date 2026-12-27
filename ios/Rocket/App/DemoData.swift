@@ -121,6 +121,26 @@ extension AppModel {
                             commitSha: "4be1c0a9d2ffffff", workedMs: 411_000, title: "Add player stats pages"),
             ]
         }
+        // A long run that stopped with work left, and put screens on the Canvas: two are here, two are still on their way.
+        if ["workspace-unfinished", "workspace-scrolled", "workspace-iphone-app", "workspace-no-alerts"].contains(LaunchOptions.screen ?? "") {
+            let added = ["Scoreboard", "League table", "Player page", "Settings"].map { ChatStep(kind: "tool", name: "canvas_add", ok: true, target: $0) }
+            threads["club-scores"]! += [
+                ChatMessage(threadId: "club-scores", parentId: nil, role: .owner, provenance: .owner, text: "Is there anything on the first screen that doesn’t work yet?"),
+                ChatMessage(id: "demo-long", threadId: "club-scores", parentId: nil, role: .assistant, provenance: .agent,
+                            text: "Three things on the first screen aren’t there yet:\n\n**Goals**: the scoreboard adds them up, but you can’t say who scored.\n\n**The table**: it sorts by points only, so two teams with the same points swap places each time you open it.\n\n**Old matches**: they show for this season. Last season’s matches are saved, but there’s no way to get to them.\n\nThe rest of the screen works with real matches: adding one, changing the score, and taking one away.", workedMs: 64_000, title: "Check the first screen"),
+                ChatMessage(threadId: "club-scores", parentId: nil, role: .owner, provenance: .owner, text: "Just do everything in the plan. I’ll test it all at the end, so I don’t have to install it over and over again."),
+                ChatMessage(id: "demo-unfinished", threadId: "club-scores", parentId: nil, role: .assistant, provenance: .agent,
+                            text: "The scoreboard, the league table, player pages and settings work together in one app now, and all 34 tests pass.\n\nMember logins and sharing a result aren’t built yet.",
+                            steps: added, workedMs: 8_100_000, files: [ChatFile(id: "demo-ipa", name: "ClubScores-5.ipa", size: 776_000)], title: "Finish the whole plan",
+                            ending: "unfinished", left: "Member logins and sharing a result"),
+            ]
+            if LaunchOptions.screen == "workspace-iphone-app" { iphoneOnly = ["club-scores"] }
+            if LaunchOptions.screen == "workspace-no-alerts" {
+                buildComputer.runningJob["club-scores"] = "demo-job"
+                buildComputer.jobTitles["demo-job"] = "Add member logins"
+                buildComputer.events["club-scores"] = [WorkerEvent(type: "text", text: "Writing src/Login.tsx", jobId: "demo-job")]
+            }
+        }
         if LaunchOptions.screen == "workspace-steer" {
             threads["club-scores"]! += [
                 ChatMessage(threadId: "club-scores", parentId: nil, role: .owner, provenance: .owner, text: "Build the scoreboard"),

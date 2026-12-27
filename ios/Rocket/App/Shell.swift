@@ -61,13 +61,9 @@ struct Shell: View {
         .sheet(isPresented: $model.connectorsOpen) { ConnectorsSheet().preferredColorScheme(appearance.scheme) }
         .shortSheet(isPresented: $model.fuelOpen) { FuelSheet().preferredColorScheme(appearance.scheme) }
         .sheet(isPresented: $bringingIn) { ImportSheet { p in bringingIn = false; go(to: p.slug) } }
-        .onChange(of: model.openRequest) { _, asked in
-            // A notification, the Lock Screen or "Copy to Rocket" asked for an app.
-            guard let asked, model.projects.projects.contains(where: { $0.slug == asked }) else { return }
-            model.openRequest = nil
-            model.settingsOpen = false
-            go(to: asked)
-        }
+        .onChange(of: model.openRequest) { _, _ in takeOpenRequest() }
+        // The tap may have been what started Rocket, before it had its list of apps.
+        .onChange(of: model.projects.projects.count) { _, _ in takeOpenRequest() }
         .task {
             await model.loadKeyBalance()
             await model.dailySpendCheck()
@@ -89,9 +85,8 @@ struct Shell: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .safeAreaBar(edge: .top, spacing: 0) {
+        .floatingBar(.top) {
             TopBar(project: project, menu: { show(true) }, about: { aboutApp = true })
-                .barFade(.top)
                 // iOS turns a bar dark over a dark picture, also in a light app.
                 .environment(\.colorScheme, scheme)
                 .launchBar(from: .top)
@@ -112,6 +107,15 @@ struct Shell: View {
         } else {
             slug = list.contains { $0.slug == lastApp } ? lastApp : nil
         }
+        takeOpenRequest()
+    }
+
+    /// A notification, the Lock Screen or "Copy to Rocket" asked for an app.
+    private func takeOpenRequest() {
+        guard let asked = model.openRequest, model.projects.projects.contains(where: { $0.slug == asked }) else { return }
+        model.openRequest = nil
+        model.settingsOpen = false
+        go(to: asked)
     }
 
     private func go(to next: String?) {

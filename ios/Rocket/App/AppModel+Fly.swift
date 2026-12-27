@@ -2,11 +2,7 @@ import Foundation
 import RocketCore
 
 /// How Rocket's AI reaches one AI provider connected through Fly.io (its gateway address; the key stays with Fly).
-struct FlyAIRoute: Equatable {
-    var wire: String
-    var baseURL: String
-    var name: String
-}
+typealias FlyAIRoute = KnownModels.Route
 
 /// Connectors and AI providers through Fly.io: the catalog from Rocket's computer, and the connected providers' models.
 extension AppModel {
@@ -36,29 +32,41 @@ extension AppModel {
     /// The models of every AI provider the owner connected through Fly.io, added to the model menu.
     func loadFlyModels() async {
         guard let c = flyCatalog else { return }
-        var models: [ProviderModel] = []
-        var routes: [String: FlyAIRoute] = [:]
+        var answered: [String: (route: FlyAIRoute, models: [ProviderModel])] = [:]
         var problems: [String: String] = [:]
         for p in c.yourAIProviders {
             do {
                 let r = try await buildComputer.call("POST", "/connectors/models", ["id": p.id])
                 guard let conn = r["connection"] as? [String: Any], let base = conn["baseURL"] as? String else { continue }
-                routes[p.id] = FlyAIRoute(wire: conn["protocol"] as? String ?? "openai", baseURL: base, name: conn["name"] as? String ?? p.name)
+                let route = FlyAIRoute(wire: conn["protocol"] as? String ?? "openai", baseURL: base, name: conn["name"] as? String ?? p.name)
                 let listed = (r["models"]).flatMap { try? JSONSerialization.data(withJSONObject: $0) }.map(ModelCatalog.parse) ?? []
                 let chat = listed.filter { Self.isChatModel($0.id) }
                 if chat.isEmpty { problems[p.id] = Self.noModels(p) }
-                models += chat.map { m in
+                answered[p.id] = (route, chat.map { m in
                     var x = m
                     x.id = FlyModels.id(connection: p.id, model: m.id)
                     return x
-                }
+                })
             } catch {
                 problems[p.id] = (error as? FriendlyError)?.message ?? "\(p.name) didn't list its models."
             }
         }
-        flyRoutes = routes
         flyModelProblems = problems
-        buildComputer.flyModels = models
+        var known = buildComputer.known
+        known.update(connected: Set(c.yourAIProviders.map(\.id)), answered: answered)
+        buildComputer.known = known
+    }
+
+    /// How each AI provider connected through Fly.io is called (by Fly connection id).
+    var flyRoutes: [String: FlyAIRoute] { buildComputer.known.routes }
+
+    /// Before anything goes to the AI: where the chosen model is reached has to be known, or the message would go to
+    /// another service. Only a new phone (or a new version of Rocket) has to ask first.
+    func knowModel() async throws {
+        guard let id = settings.builderModel, let f = FlyModels.split(id), flyRoutes[f.connection] == nil else { return }
+        await loadFly()
+        guard flyRoutes[f.connection] == nil else { return }
+        throw FriendlyError("Rocket couldn't reach the AI service of \(ModelName.pretty(id)) just now.", detail: flyProblem ?? flyModelProblems[f.connection] ?? "", action: "OK")
     }
 
     /// What to say when a provider lists no models for the key (Vilao lists only the models added to the key).

@@ -76,8 +76,14 @@ struct ChatTab: View {
                     .animation(.snappy, value: showScrollDown)
                 }
                 .launchBody()
+                .task {
+                    // For the pictures of every screen: words right under both bars.
+                    guard model.demo, LaunchOptions.screen == "workspace-scrolled" else { return }
+                    try? await Task.sleep(for: .seconds(0.8))
+                    proxy.scrollTo("demo-long", anchor: .center)
+                }
         }
-        .safeAreaBar(edge: .bottom, spacing: 0) { dock.environment(\.colorScheme, scheme) }
+        .floatingBar(.bottom) { dock.environment(\.colorScheme, scheme) }
         .alert("Rocket is still working", isPresented: $choosingSend) {
             Button("Tell it now") { send { text, photos, files in await model.steer(slug, text: text, images: photos, files: files) } }
             Button("Send when it's done") { send { text, photos, files in model.queueChat(slug, text: text, images: photos, files: files) } }
@@ -157,7 +163,7 @@ struct ChatTab: View {
                                edit: editAction(m),
                                regenerate: m.id == lastReply ? regenerateAction(m) : nil,
                                implement: m.id == lastReply ? implementAction(m) : nil,
-                               seeIt: m.id == lastVersion ? { show(.preview) } : nil)
+                               seeIt: m.id == lastVersion && !model.iphoneOnly.contains(slug) ? { show(.preview) } : nil)
                         .id(m.id)
                 }
                 if !idle { WorkingCard(slug: slug) }
@@ -198,13 +204,21 @@ struct ChatTab: View {
             if let w = model.quietWarning, !model.signInEnded, idle {
                 DockNote(ic: "fuel", text: w, color: .need, action: "Fuel", run: { model.fuelOpen = true })
             }
-            if fraction >= ChatContext.warnAt, !warnDismissed.contains(model.chatKey(slug)) {
+            if let fraction, fraction >= ChatContext.warnAt, !warnDismissed.contains(model.chatKey(slug)) {
                 DockNote(ic: "thought", text: "This chat is \(Int((fraction * 100).rounded()))% full", color: .need,
                          action: model.canCompact(slug) ? "Sum it up" : nil, run: { Task { await model.compactChat(slug) } },
                          hide: { warnDismissed.insert(model.chatKey(slug)) })
                     .accessibilityIdentifier("contextWarning")
             }
             if model.liveStopped[slug] != nil { LiveStoppedNote(slug: slug) }
+            if !idle, model.canNotify == false {
+                DockNote(ic: "bell", text: "Notifications are off, so Rocket can’t tell you when it’s done.", color: .need, action: "Turn on", run: { model.openAlertSettings() })
+                    .accessibilityIdentifier("notificationsOff")
+            } else if !idle, model.alerts?.on == false, !model.alertHintDone {
+                DockNote(ic: "bell", text: "Hear when it’s done, also with Rocket closed", action: "Turn on", run: { model.alertHintDone = true; model.openAlertSettings() },
+                         hide: { model.alertHintDone = true })
+                    .accessibilityIdentifier("alertHint")
+            }
             if model.buildComputer.updateWaiting, !idle {
                 DockNote(ic: "computer", text: "Rocket’s computer is still on the older version. It updates when this is done.")
                     .accessibilityIdentifier("updateWaiting")
@@ -289,7 +303,7 @@ struct ChatTab: View {
     }
 
     /// How much of the model's memory this chat uses (the AI service's own count when there is one).
-    private var fraction: Double { model.contextFraction(slug) }
+    private var fraction: Double? { model.contextFraction(slug) }
 }
 
 /// One quiet line above the message box, with at most one thing to tap.
@@ -460,11 +474,13 @@ struct MessageRow: View {
         let failed = model.failedReplies.contains(message.id)
         let plan = model.isPlan(message)
         let finished = model.finishedReplies.contains(message.id)
+        let ending = message.ending.flatMap(RunEnding.init)
+        let open = ending == .unfinished || ending == .needsOwner
         return VStack(alignment: .leading, spacing: 6) {
-            if failed || plan || finished || opens || (message.workedMs ?? 0) >= 1000 {
+            if failed || plan || finished || opens || open || (message.workedMs ?? 0) >= 1000 {
                 Button { withAnimation(.smooth(duration: 0.25)) { showSteps.toggle() } } label: {
                     StatusLine(ic: plan || finished ? "plan" : "chat", title: finished ? "Every step" : plan ? "Plan" : message.title ?? worked,
-                               word: failed ? "Didn’t work" : plan ? "Ready" : message.title == nil || finished ? "Done" : WorkTitle.done(ms: message.workedMs), pulse: failed ? .failed : .done, open: opens ? showSteps : nil)
+                               word: failed ? "Didn’t work" : plan ? "Ready" : finished ? "Done" : WorkTitle.ended(ending, ms: message.title == nil ? nil : message.workedMs), pulse: failed ? .failed : open ? .need : .done, open: opens ? showSteps : nil)
                         .frame(minHeight: 28).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).allowsHitTesting(opens)
@@ -485,8 +501,8 @@ struct MessageRow: View {
                 }
                 // Files the AI sent (an .ipa, a zip…): download right here.
                 ForEach(message.files ?? []) { FileCard(file: $0) }
-                // What it put on the Canvas, only when it's really there.
-                ForEach(placed) { CanvasCard(slug: slug, item: $0, place: "\(message.id)-\($0.id)") }
+                // What it put on the Canvas, side by side.
+                if !placed.isEmpty { CanvasCards(slug: slug, placed: placed, message: message.id) }
                 actions(failed: failed, finished: finished)
             }
             .padding(.horizontal, 16).padding(.vertical, 13)
@@ -498,14 +514,9 @@ struct MessageRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// The last few things this reply put on the Canvas.
-    private var placed: [CanvasItem] {
-        guard let canvas = model.canvases[slug] else { return [] }
-        var out: [CanvasItem] = []
-        for step in message.steps ?? [] {
-            if let item = canvas.added(by: step), !out.contains(where: { $0.id == item.id }) { out.append(item) }
-        }
-        return out.suffix(3)
+    /// What this reply put on the Canvas.
+    private var placed: [CanvasPlaced] {
+        RocketCore.Canvas.placed(by: message.steps ?? [], on: model.canvases[slug], read: (model.canvasRead[slug] ?? .distantPast) > message.createdAt)
     }
 
     /// At most a couple of soft pills under the words: see it, build the plan, try again.

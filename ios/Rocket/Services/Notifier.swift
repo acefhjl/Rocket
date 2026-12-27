@@ -35,11 +35,24 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     func askOnce() {
         guard model?.demo == false, !UserDefaults.standard.bool(forKey: "askedNotifications") else { return }
         UserDefaults.standard.set(true, forKey: "askedNotifications")
-        Task { _ = await BackgroundWork.requestNotificationPermission() }
+        Task { _ = await BackgroundWork.requestNotificationPermission(); await look() }
     }
 
-    /// Posts one notification. `info` rides along so a tap knows what to do.
-    func post(_ plan: AlertPlan, info: [String: String] = [:], picture: URL? = nil, category: String? = nil) {
+    /// Whether iOS lets Rocket tell the owner anything. It can change in the iPhone's settings at any time.
+    func look() async {
+        guard let model, !model.demo else { return }
+        switch await UNUserNotificationCenter.current().notificationSettings().authorizationStatus {
+        case .authorized, .provisional, .ephemeral: model.canNotify = true
+        case .denied: model.canNotify = false
+        default: model.canNotify = nil
+        }
+    }
+
+    /// Posts one notification. `info` rides along so a tap knows what to do. False when iOS doesn't show it.
+    @discardableResult
+    func post(_ plan: AlertPlan, info: [String: String] = [:], picture: URL? = nil, category: String? = nil) async -> Bool {
+        await look()
+        guard model?.canNotify == true else { return false }
         let n = UNMutableNotificationContent()
         n.title = plan.title
         n.body = plan.body
@@ -50,7 +63,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         if plan.kind == .needsYou { n.interruptionLevel = .timeSensitive }
         if let picture, let copy = Self.copyForAttachment(picture),
            let a = try? UNNotificationAttachment(identifier: "preview", url: copy, options: nil) { n.attachments = [a] }
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: plan.id, content: n, trigger: nil))
+        return (try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: plan.id, content: n, trigger: nil))) != nil
     }
 
     /// iOS moves an attachment's file, so it gets its own copy.

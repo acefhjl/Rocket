@@ -93,7 +93,8 @@ extension AppModel {
         guard !openedProjects.contains(slug), let p = project(slug) else { return }
         var open: [String: Any] = ["owner": repoOwner(p) ?? "", "repo": p.repo, "slug": slug]
         if let b = p.branch { open["branch"] = b }
-        try await buildComputer.call("POST", "/projects/open", open)
+        let opened = try await buildComputer.call("POST", "/projects/open", open)
+        if let only = opened["iphoneOnly"] as? Bool { runsOnlyOnPhone(slug, only) }
         openedProjects.insert(slug)
         // The build computer keeps the real monthly ledger; take it if it is higher than what this phone recorded.
         if let r = try? await buildComputer.call("GET", "/usage"),
@@ -117,6 +118,7 @@ extension AppModel {
         if let say { addLocalMessage(say, to: slug) }
         guard await buildComputer.ensureReady(self) else { return false }
         do {
+            try await knowModel()
             try await ensureOpen(slug)
             let r = try await buildComputer.call("POST", path, try aiBody(slug, extra))
             if let job = r["jobId"] as? String {
@@ -130,10 +132,13 @@ extension AppModel {
     }
 
     func afterJob(_ slug: String) async {
+        // What it put on the Canvas shows in the reply itself, so it goes first: behind the plan's checklists, read one by
+        // one, the pictures came long after the words (27 Dec).
+        async let canvas: Void = canvasGrew(slug)
         await loadRoadmap(slug)
         for m in roadmap(for: slug).milestones where m.specSlug != nil { await loadSpec(slug, m.id) }
         for m in roadmap(for: slug).milestones { await loadQuickChecklist(slug, m.id) }
-        await loadCanvas(slug)
+        await canvas
     }
 
     // MARK: Step 4: roadmap with AI
@@ -297,6 +302,15 @@ extension AppModel {
 
     // MARK: Live previews
 
+    private func runsOnlyOnPhone(_ slug: String, _ only: Bool) {
+        if only, !iphoneOnly.contains(slug) { iphoneOnly.insert(slug) } else if !only, iphoneOnly.contains(slug) { iphoneOnly.remove(slug) }
+    }
+
+    /// The newest .ipa the AI sent in this app's open chat.
+    func newestIPA(_ slug: String) -> ChatFile? {
+        (threads[chatKey(slug)] ?? []).reversed().lazy.compactMap { $0.files?.last { $0.name.lowercased().hasSuffix(".ipa") } }.first
+    }
+
     func startPreview(_ slug: String) async {
         guard !demo else { return }
         previewState[slug] = "Getting ready…"
@@ -307,6 +321,7 @@ extension AppModel {
             for _ in 0..<3 {
                 do {
                     let r = try await buildComputer.call("POST", "/projects/\(slug)/preview")
+                    if r["iphoneOnly"] as? Bool == true { runsOnlyOnPhone(slug, true); previewState[slug] = nil; return }
                     // Rocket's computer on Fly.io may answer with a path on its own address.
                     if let s = r["url"] as? String, let u = URL(string: s, relativeTo: BuildComputer.machineURL)?.absoluteURL, u.scheme == "https" {
                         previewURLs[slug] = u; previewState[slug] = nil; return

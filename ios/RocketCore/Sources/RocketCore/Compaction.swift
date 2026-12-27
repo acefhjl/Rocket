@@ -2,18 +2,18 @@ import Foundation
 
 /// Rule 46: when to sum up a long chat.
 public enum Compaction {
-    public static let defaultContext = 128_000
     public static let minimumContextToBuild = 64_000
 
-    /// min(context - reply budget - 10%, 80% of context, ceiling): the same line as the phone's auto-compact (80%).
+    /// min(context - reply budget - 10%, 80% of context, ceiling). A model nobody knows the window of has only the ceiling:
+    /// nothing is summed up early because of a guess.
     public static func point(context: Int?, replyBudget: Int, ceiling: Int = Int.max) -> Int {
-        let ctx = context ?? defaultContext
+        guard let ctx = context else { return ceiling }
         let a = Int(Double(ctx - replyBudget) * 0.9)
         let b = ctx * 4 / 5
         return max(0, min(a, b, ceiling))
     }
 
-    public static func canBuild(context: Int?) -> Bool { (context ?? defaultContext) >= minimumContextToBuild }
+    public static func canBuild(context: Int?) -> Bool { context.map { $0 >= minimumContextToBuild } ?? true }
 
     /// Protected items (rules, notes, Remember, milestone, skill list) may use at most 35% of the point.
     public static func protectedBudget(point: Int) -> Int { Int(Double(point) * 0.35) }

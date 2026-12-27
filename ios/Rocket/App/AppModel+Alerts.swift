@@ -20,19 +20,27 @@ extension AppModel {
 
     private var away: Bool { UIApplication.shared.applicationState != .active }
 
-    /// "Done" (with the preview's picture and Open preview) or "didn't work" (Go back to last working), when Rocket isn't on screen.
-    func notifyIfAway(slug: String, job: String, done: Bool, text: String) {
-        guard !demo, away, notified.insert("end-\(job)").inserted else { return }
-        let name = projectName(slug)
-        if done { Notifier.shared.post(.done(project: name, slug: slug, job: job, text: text), picture: PreviewShots.latest(slug)) }
-        else { Notifier.shared.post(.failed(project: name, slug: slug, job: job, text: text)) }
+    /// How a run ended: a notification when Rocket isn't on screen ("done" comes with the preview's picture). Rocket's
+    /// computer hears that the owner knows; when it doesn't, it sends the alert itself.
+    func tell(slug: String, job: String, _ end: RunEnd) {
+        guard !demo, notified.insert("end-\(job)").inserted else { return }
+        // Stop is the owner's own doing.
+        guard away, !(end.failed && end.text == "Stopped.") else { Task { await self.told(job) }; return }
+        let plan = AlertPlan.ended(project: projectName(slug), slug: slug, job: job, end)
+        Task { if await Notifier.shared.post(plan, picture: plan.kind == .done ? PreviewShots.latest(slug) : nil) { await self.told(job) } }
     }
+
+    /// The owner saw it on this phone (a run's end, or a question), so no alert has to come from Rocket's computer.
+    private func told(_ id: String) async { _ = try? await buildComputer.call("POST", "/told/\(id)") }
 
     /// "Needs you" with Approve / Not now on the Lock Screen. Deleting data only gets "Open Rocket".
     func askIfAway(slug: String, requestId: String, actionHash: String, action: String, deletesData: Bool) {
-        guard !demo, away, notified.insert("ask-\(requestId)").inserted else { return }
-        Notifier.shared.post(.needsYou(project: projectName(slug), slug: slug, requestId: requestId, action: action, deletesData: deletesData),
-                             info: ["requestId": requestId, "actionHash": actionHash], category: deletesData ? "needs_you_in_app" : nil)
+        guard !demo, notified.insert("ask-\(requestId)").inserted else { return }
+        guard away else { Task { await self.told(requestId) }; return }
+        let plan = AlertPlan.needsYou(project: projectName(slug), slug: slug, requestId: requestId, action: action, deletesData: deletesData)
+        Task {
+            if await Notifier.shared.post(plan, info: ["requestId": requestId, "actionHash": actionHash], category: deletesData ? "needs_you_in_app" : nil) { await self.told(requestId) }
+        }
     }
 
     /// Approve / Not now from the Lock Screen (Face ID already asked by iOS). Retries once, then always says what happened.
@@ -43,7 +51,7 @@ extension AppModel {
             if attempt == 1 { _ = await buildComputer.ensureReady(self) }
             if (try? await buildComputer.call("POST", "/approvals/\(requestId)", body)) != nil { ok = true; break }
         }
-        Notifier.shared.post(.approvedFollowUp(project: projectName(slug), slug: slug, requestId: requestId, ok: ok, approved: approve),
+        await Notifier.shared.post(.approvedFollowUp(project: projectName(slug), slug: slug, requestId: requestId, ok: ok, approved: approve),
                              category: ok ? nil : "needs_you_in_app")
     }
 
@@ -54,8 +62,7 @@ extension AppModel {
             let r = try? await buildComputer.call("GET", "/jobs/\(job)")
             switch CheckIn.read(r) {
             // The run stays marked until Rocket is open again, when catch-up puts its reply in the chat.
-            case .done(let text): notifyIfAway(slug: slug, job: job, done: true, text: text)
-            case .failed(let text): notifyIfAway(slug: slug, job: job, done: false, text: text)
+            case .ended(let end): tell(slug: slug, job: job, end)
             case .waiting(let rid, let hash, let action, let deletes): askIfAway(slug: slug, requestId: rid, actionHash: hash, action: action, deletesData: deletes)
             case .running, .gone: break
             }
@@ -85,5 +92,54 @@ extension AppModel {
         } else {
             await sendChat(CapPause.carryOn, slug: slug, milestoneId: currentChat(slug)?.milestoneId)
         }
+    }
+}
+
+// MARK: Alerts with Rocket closed
+
+/// Rocket's computer sends these itself, through Apple, to the "Rocket alerts" page on the Home Screen (alerts.ts).
+struct AlertSetup: Codable, Equatable {
+    /// A phone gets them.
+    var on: Bool
+    /// What Apple said last time, when it wasn't yes.
+    var problem: String?
+
+    static var saved: AlertSetup? {
+        get { LaunchOptions.demo ? nil : UserDefaults.standard.data(forKey: "alertSetup").flatMap { try? JSONDecoder().decode(AlertSetup.self, from: $0) } }
+        set { if !LaunchOptions.demo { UserDefaults.standard.set(newValue.flatMap { try? JSONEncoder().encode($0) }, forKey: "alertSetup") } }
+    }
+    init(on: Bool, problem: String? = nil) { self.on = on; self.problem = problem }
+    init(_ r: [String: Any]) { on = r["on"] as? Bool ?? false; problem = r["problem"] as? String }
+}
+
+extension AppModel {
+    func openAlertSettings() {
+        settingsPage = .notifications
+        settingsOpen = true
+        Task { await loadAlerts() }
+    }
+
+    func loadAlerts() async {
+        guard !demo, await buildComputer.ensureReady(self), let r = try? await buildComputer.call("GET", "/alerts") else { return }
+        alerts = AlertSetup(r)
+    }
+
+    /// The page to put on the Home Screen, with this phone's own link.
+    func alertsLink() async -> URL? {
+        guard await buildComputer.ensureReady(self) else { return nil }
+        do { return (try await buildComputer.call("POST", "/alerts/link")["url"] as? String).flatMap(URL.init(string:)) }
+        catch { show(error); return nil }
+    }
+
+    /// True when Apple took it.
+    func testAlert() async -> Bool {
+        guard await buildComputer.ensureReady(self), let r = try? await buildComputer.call("POST", "/alerts/test") else { return false }
+        alerts = AlertSetup(r)
+        return r["sent"] as? Bool ?? false
+    }
+
+    func alertsOff() async {
+        guard await buildComputer.ensureReady(self), let r = try? await buildComputer.call("POST", "/alerts/off") else { return }
+        alerts = AlertSetup(r)
     }
 }

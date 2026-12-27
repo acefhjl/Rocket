@@ -2,7 +2,7 @@ import Foundation
 
 /// What Rocket tells you when you're not looking (rule 29): the words and buttons of each local notification.
 public struct AlertPlan: Equatable, Sendable {
-    public enum Kind: String, Sendable { case done, failed, needsYou = "needs_you", followUp = "follow_up" }
+    public enum Kind: String, Sendable { case done, failed, needsYou = "needs_you", followUp = "follow_up", answer }
     public var kind: Kind
     public var title: String
     public var body: String
@@ -14,13 +14,16 @@ public struct AlertPlan: Equatable, Sendable {
         self.kind = kind; self.title = title; self.body = body; self.thread = thread; self.id = id
     }
 
-    public static func done(project: String, slug: String, job: String, text: String) -> AlertPlan {
-        AlertPlan(kind: .done, title: "\(project): done", body: short(text, or: "Your change is built."), thread: slug, id: "done-\(job)")
-    }
-
-    public static func failed(project: String, slug: String, job: String, text: String) -> AlertPlan {
-        AlertPlan(kind: .failed, title: "\(project): didn't work", body: short(text, or: "The build didn't work.") + " You can go back to the last working version.",
-                  thread: slug, id: "failed-\(job)")
+    /// How a run ended, in the same words as the alert Rocket's computer sends when this phone can't (alerts.ts).
+    public static func ended(project: String, slug: String, job: String, _ end: RunEnd) -> AlertPlan {
+        let about = end.title.flatMap { $0.isEmpty ? nil : "\($0): " } ?? ""
+        func plan(_ kind: Kind, _ title: String, _ body: String) -> AlertPlan { AlertPlan(kind: kind, title: title, body: about + body, thread: slug, id: "end-\(job)") }
+        if end.failed { return plan(.failed, "\(project): didn’t work", short(end.text, or: "Open Rocket to see why.")) }
+        switch end.ending {
+        case .needsOwner: return plan(.answer, "\(project) needs you", short(end.left ?? "", or: short(end.text, or: "Open Rocket to answer.")))
+        case .unfinished: return plan(.answer, "\(project): not finished", end.left.map { "still open: " + short($0, or: "") } ?? short(end.text, or: "Open Rocket to see how far it got."))
+        case .finished, nil: return plan(.done, "\(project): done", short(end.text, or: "Your change is built."))
+        }
     }
 
     public static func needsYou(project: String, slug: String, requestId: String, action: String, deletesData: Bool) -> AlertPlan {
@@ -35,10 +38,32 @@ public struct AlertPlan: Equatable, Sendable {
         return AlertPlan(kind: .followUp, title: project, body: body, thread: slug, id: "answer-\(requestId)")
     }
 
+    /// Plain words: a notification shows no **bold**, links or headings.
     static func short(_ s: String, or fallback: String) -> String {
-        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        var t = s
+        for (find, use) in [("```[\\s\\S]*?```", " "), ("!?\\[([^\\]]*)\\]\\([^)]*\\)", "$1"), ("[*_`#>]+", ""), ("\\s+", " ")] {
+            t = t.replacingOccurrences(of: find, with: use, options: .regularExpression)
+        }
+        t = t.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return fallback }
-        return t.count > 160 ? String(t.prefix(157)) + "…" : t
+        return t.count > 200 ? String(t.prefix(199)) + "…" : t
+    }
+}
+
+/// Whether the work asked for is really finished, as Rocket's computer checked it.
+public enum RunEnding: String, Sendable { case finished, unfinished, needsOwner = "needs_owner" }
+
+/// How a run ended.
+public struct RunEnd: Equatable, Sendable {
+    public var failed: Bool
+    public var text: String
+    public var title: String?
+    public var ending: RunEnding?
+    public var left: String?
+
+    public init(failed: Bool, text: String, title: String? = nil, ending: RunEnding? = nil, left: String? = nil) {
+        self.failed = failed; self.text = text; self.title = title; self.ending = ending
+        self.left = left.flatMap { $0.isEmpty ? nil : $0 }
     }
 }
 
@@ -56,7 +81,7 @@ public enum CertificateWarning {
 
 /// What the background check-in found for one running job (GET /jobs/:id).
 public enum CheckIn: Equatable, Sendable {
-    case running, done(String), failed(String), waiting(requestId: String, actionHash: String, action: String, deletesData: Bool), gone
+    case running, ended(RunEnd), waiting(requestId: String, actionHash: String, action: String, deletesData: Bool), gone
 
     public static func read(_ job: [String: Any]?) -> CheckIn {
         guard let job else { return .gone }
@@ -64,8 +89,10 @@ public enum CheckIn: Equatable, Sendable {
             return .waiting(requestId: r, actionHash: h, action: w["action"] as? String ?? "make a change", deletesData: w["deletesData"] as? Bool ?? false)
         }
         switch job["status"] as? String {
-        case "done": return .done((job["message"] as? String) ?? (job["text"] as? String) ?? "")
-        case "failed": return .failed(job["error"] as? String ?? "")
+        case "done", "failed":
+            let failed = job["status"] as? String == "failed"
+            return .ended(RunEnd(failed: failed, text: (failed ? job["error"] as? String : (job["message"] as? String) ?? (job["text"] as? String)) ?? "",
+                                 title: job["title"] as? String, ending: (job["ending"] as? String).flatMap(RunEnding.init), left: job["left"] as? String))
         default: return .running
         }
     }

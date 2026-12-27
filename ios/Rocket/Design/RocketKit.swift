@@ -580,7 +580,7 @@ struct FullPage<Art: View, Extra: View, Actions: View>: View {
         .scrollIndicators(.hidden)
         .scrollBounceBehavior(.basedOnSize)
         .scrollDismissesKeyboard(.interactively)
-        .safeAreaBar(edge: .bottom) {
+        .floatingBar(.bottom) {
             VStack(spacing: 10) { actions() }
                 .frame(maxWidth: 560)
                 .padding(.horizontal, 24).padding(.top, 8).padding(.bottom, 6)

@@ -23,6 +23,16 @@ public enum WorkTitle {
         return Top(title: task, app: app, word: quiet ? nil : word)
     }
 
+    /// How a run ended, for its line in the chat: "Done in 6m 51s" only when it is.
+    public static func ended(_ ending: RunEnding?, ms: Int?) -> String {
+        let time = ms.flatMap { $0 >= 1000 ? " · " + StepLines.duration(($0 + 500) / 1000) : nil } ?? ""
+        switch ending {
+        case .unfinished: return "Not finished" + time
+        case .needsOwner: return "Needs you" + time
+        case .finished, nil: return done(ms: ms)
+        }
+    }
+
     /// The end of a finished run's line: "Done in 6m 51s".
     public static func done(ms: Int?) -> String {
         guard let ms, ms >= 1000 else { return "Done" }

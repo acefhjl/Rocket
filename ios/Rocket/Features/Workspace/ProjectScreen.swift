@@ -34,11 +34,11 @@ struct ProjectScreen: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .safeAreaBar(edge: .bottom, spacing: 0) {
+        // The message box and the preview's buttons sit right above it and have their own.
+        .floatingBar(.bottom, fade: tab == .chat || tab == .preview ? 0 : 24) {
             if !keyboard {
                 TabBar(tab: tab, go: { go($0) })
                     .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 4)
-                    .barFade(.bottom)
                     .environment(\.colorScheme, scheme)  // as in the top bar (Shell)
                     .launchBar(from: .bottom)
                     .transition(.opacity)
@@ -59,10 +59,13 @@ struct ProjectScreen: View {
         .onAppear(perform: arrive)
         .onChange(of: model.openTabRequest) { _, _ in takeTabRequest() }
         .task {
+            // The Canvas doesn't wait for the plan: its new screens show in the chat's last reply.
+            async let canvas: Void = model.loadCanvas(project.slug)
             await model.loadRoadmap(project.slug)
-            await model.loadCanvas(project.slug)
+            await canvas
             await model.loadPublished(project.slug)
             await model.runDailyHelpers(project.slug)
+            if model.bcReady { await model.loadAlerts() }
             if !Self.wroteNotes, model.bcReady { Self.wroteNotes = true; await model.writeIntelligenceNotes() }
             if model.demo, LaunchOptions.screen == "workspace-milestone" {
                 openMilestoneId = model.roadmap(for: project.slug).milestones.first { $0.status == .inProgress }?.id
@@ -86,7 +89,7 @@ struct ProjectScreen: View {
         guard model.demo, !shown else { return }
         shown = true
         switch LaunchOptions.screen ?? "" {
-        case "workspace-preview", "workspace-point": tab = .preview
+        case "workspace-preview", "workspace-point", "workspace-iphone-app": tab = .preview
         case "workspace-quick-list": tab = .plan
         case let s where s.hasPrefix("roadmap"): tab = .plan
         case let s where s.hasPrefix("workspace-canvas") || s.hasPrefix("canvas-"): tab = s == "canvas-chat" ? .chat : .canvas
