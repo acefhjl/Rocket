@@ -148,8 +148,9 @@ extension AppModel {
         guard !typed.isEmpty || !images.isEmpty || !files.isEmpty else { return }
         let clean = typed.isEmpty ? OwnerWords.standIn(photos: images.count, files: files.map(\.name)) : typed
         let key = chatKey(slug)
-        let mine = addLocalMessage(OwnerWords.along + OwnerWords.shown(clean, photos: images.count, files: files.map(\.name)), to: slug)
-        await SentPhotos.keep(images, files, for: mine.id)
+        let id = UUID().uuidString.lowercased()
+        await SentPhotos.keep(images, files, for: id)
+        let mine = addLocalMessage(OwnerWords.along + OwnerWords.shown(clean, photos: images.count, files: files.map(\.name)), to: slug, thread: key, id: id)
         guard !demo else { return }
         // No run any more (it ended just then): an ordinary message instead.
         let ordinary = {

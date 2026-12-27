@@ -153,7 +153,8 @@ final class ScreenshotTests: XCTestCase {
         sleep(1) // the keyboard comes up by itself
         words.typeText(" but in blue")
         app.buttons["Send"].firstMatch.tap()
-        XCTAssertTrue(app.staticTexts["Make the table match this but in blue"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Make the table match this but in blue"].firstMatch.waitForExistence(timeout: 5),
+                      "On screen: \(app.staticTexts.allElementsBoundByIndex.map(\.label))")
         XCTAssertFalse(app.staticTexts["Make the table match this"].exists, "the old message is still there")
         XCTAssertTrue(app.descendants(matching: .any)["sentPhotos"].firstMatch.exists)
         XCTAssertFalse(note.exists)

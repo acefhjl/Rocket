@@ -952,10 +952,10 @@ final class AppModel {
     func currentChat(_ slug: String) -> ChatThread? { chats(slug).first { $0.id == chatKey(slug) } }
 
     @discardableResult
-    func addLocalMessage(_ text: String, to slug: String, thread: String? = nil) -> ChatMessage {
+    func addLocalMessage(_ text: String, to slug: String, thread: String? = nil, id: String = UUID().uuidString.lowercased()) -> ChatMessage {
         let key = thread ?? chatKey(slug)
         var list = threads[key] ?? []
-        let m = ChatMessage(threadId: key, parentId: list.last?.id, role: .owner, provenance: .owner,
+        let m = ChatMessage(id: id, threadId: key, parentId: list.last?.id, role: .owner, provenance: .owner,
                             text: SecretScrubber.scrub(text))
         list.append(m)
         threads[key] = list
@@ -980,8 +980,10 @@ final class AppModel {
         // The chat on screen was deleted: start a brand-new one instead of writing into the deleted thread.
         if chat == nil, deletedChatIds.contains(chatKey(slug)) { _ = startFreshChat(slug) }
         let key = chat ?? chatKey(slug)
-        let mine = addLocalMessage(OwnerWords.shown(clean, photos: images.count, files: names, earlier: earlier), to: slug, thread: key)
-        await SentPhotos.keep(images, files, for: mine.id)
+        // The photos first: a message that's drawn before they're there says "1 photo" instead of showing it.
+        let id = UUID().uuidString.lowercased()
+        await SentPhotos.keep(images, files, for: id)
+        let mine = addLocalMessage(OwnerWords.shown(clean, photos: images.count, files: names, earlier: earlier), to: slug, thread: key, id: id)
         if demo { return }
         await deliver(PendingSend(text: clean, milestoneId: self.chat(slug, key)?.isFork == true ? nil : milestoneId, skill: skill, images: images, files: files,
                                   earlier: earlier, threadId: key, messageId: mine.id, parentId: mine.parentId, planOnly: planOnly ?? (planMode[slug] == true)), slug: slug)
