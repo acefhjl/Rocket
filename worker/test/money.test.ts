@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { compactionPoint, canBuild, splitForCompaction } from '../src/ai/compaction.js'
+import { compactionPoint, canBuild, splitForCompaction, tooLong } from '../src/ai/compaction.js'
 import { cost, reservation, capState, Budget, monthKey } from '../src/ai/spending.js'
 import { viteIsSafe, shouldPause } from '../src/previews.js'
 import { classifyProviderError, keyRefusedAtFly } from '../src/ai/providers.js'
@@ -8,9 +8,21 @@ import { WriteQueue } from '../src/store/writeQueue.js'
 describe('compaction point (rule 46) matches the phone', () => {
   it('same numbers as RocketCore', () => {
     expect(compactionPoint(200_000, 16_000)).toBe(160_000)
-    expect(compactionPoint(undefined, 8_000)).toBe(102_400)
     expect(compactionPoint(32_000, 4_000)).toBe(25_200)
     expect(canBuild(32_000)).toBe(false)
+  })
+  it('a window nobody told is never guessed (27 Dec: 128K for a model that reads 872K)', () => {
+    expect(compactionPoint(undefined, 8_000)).toBe(Number.MAX_SAFE_INTEGER)
+    expect(compactionPoint(undefined, 8_000, 120_000)).toBe(120_000)
+    expect(canBuild(undefined)).toBe(true)
+  })
+  it('knows when an AI service says the chat is too long, and what the model really reads', () => {
+    expect(tooLong({ message: "This model's maximum context length is 272000 tokens. However, your messages resulted in 280113 tokens." })).toEqual({ limit: 272_000 })
+    expect(tooLong({ responseBody: '{"error":{"message":"prompt is too long: 212004 tokens > 200000 maximum"}}' })).toEqual({ limit: 200_000 })
+    expect(tooLong({ data: { error: { code: 'context_length_exceeded', message: 'Your input exceeds the context window of this model.' } } })).toEqual({})
+    expect(tooLong({ message: 'Rate limit reached: too many tokens per min. Limit 30000.' })).toBeUndefined()
+    expect(tooLong({ message: 'fetch failed' })).toBeUndefined()
+    expect(tooLong(undefined)).toBeUndefined()
   })
   it('never splits a tool call from its result', () => {
     const turns = [

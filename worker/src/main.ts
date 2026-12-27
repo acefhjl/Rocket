@@ -53,6 +53,7 @@ const app = createApp({
       return c
     },
     gatewayRoot: gatewayRoot(sprite),
+    publicUrl: sprite.url,
   } : {}),
   drawPicture: oneProviderDrawer(),
   broadcast: (e) => broadcast(e),
@@ -64,12 +65,13 @@ const app = createApp({
 })
 const srv = createServer(secrets, {
   file: (p) => app.file(p),
+  page: (method, url, body) => app.page(method, url, body),
   async route(method, path, body) {
     if (method === 'GET' && path === '/status') return { status: 200, body: { version: VERSION, sandbox: process.env.E2B_SANDBOX_ID ?? null, machine: sprite ? 'sprite' : 'e2b', commit: running, ...(sprite ? { info: machineInfo(home), update: updates!.state() } : {}) } }
     // The phone asks for the commit its app was built from; never while a job is working.
     if (sprite && method === 'POST' && path === '/update') {
       const commit = String((body as any)?.commit ?? '')
-      if ([...app.jobs.values()].some((j) => j.status === 'running' || j.status === 'queued')) {
+      if (app.busy()) {
         console.log(`update to ${commit.slice(0, 7)} asked for while working: not now`)
         return { status: 409, body: { error: 'Rocket is working on something; it updates after.' } }
       }

@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { git } from './git.js'
-import { runTurn, type HMessage, type ModelClient, type HarnessEvent, type EventSink, type TurnResult, type ImageInput, type ExecuteResult, type Note } from './ai/harness.js'
+import { runTurn, type HMessage, type ModelClient, type HarnessEvent, type EventSink, type TurnResult, type ImageInput, type ExecuteResult, type Note, type TurnOptions } from './ai/harness.js'
 import { FileTools, toolsFor, checkCommand, AGENT_TOOL, type ToolSpec } from './ai/tools.js'
 import { Budget } from './ai/spending.js'
 import { firstSentence, versionLabel } from './features/naming.js'
@@ -25,7 +25,8 @@ export interface QuickBuildInput {
   /** The AI is finished and its changes get saved next: whatever it left running has to end first. */
   turnEnded?: () => void
   onEvent: (e: HarnessEvent) => void
-  onLedger: (e: { model: string; usd: number; usage: unknown; approximate: boolean }) => void
+  /** `helper`: a sub-agent's step, which says nothing about how full the chat is. */
+  onLedger: (e: { model: string; usd: number; usage: unknown; approximate: boolean; helper?: boolean }) => void
   allowFileProtocol?: boolean
   /** Replaces the default Quick Build instructions (Guided tasks, plan turns). */
   system?: string
@@ -47,13 +48,16 @@ export interface QuickBuildInput {
   inbox?: () => Note[]
   /** See TurnOptions.onHistory. */
   onHistory?: (h: HMessage[]) => void
+  /** See TurnOptions.review and onLimit. */
+  review?: TurnOptions['review']
+  onLimit?: TurnOptions['onLimit']
 }
 
 /** Plan Mode keeps only tools that look, never ones that change something. */
 export const READ_ONLY_TOOL = /^(list_files|read_file|search_files)$|(_list|_read|_get|_search|_find|_view|_status)$|^(list|read|get|search|find|view)_/
 export const PLAN_SYSTEM = 'Plan Mode is on: change no files and run nothing. Look at whatever you need, then reply with a short numbered plan of exactly what you would change and why, in plain words. End by saying the owner can tap Build this plan. Rocket shows that button under a reply with numbered steps, so number only the steps of a plan you could build now: when you answer a question, ask one, or can\'t do what was asked, write plain sentences and don\'t mention the button. The Plan tab (the Roadmap) stays open to you: when the owner asks for a roadmap, milestones or a saved plan, save it there with the milestone tools now, then say so in plain sentences.'
 
-export const QUICK_SYSTEM = 'You are working on the owner\'s app in the project folder. Make the smallest change that does what the owner asked, then reply in one or two plain sentences.'
+export const QUICK_SYSTEM = 'You are working on the owner\'s app in the project folder. Do everything the owner asked for, with the smallest change that does each part, then reply in one or two plain sentences. When part of it isn\'t done, the reply says so first.'
 
 const PICTURE_TYPES: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' }
 
@@ -106,7 +110,7 @@ export async function quickBuild(i: QuickBuildInput): Promise<QuickBuildResult> 
             system: `${system}\n\nYou are a sub-agent of Rocket's builder, working for the owner on one task. Do it fully with your tools, then reply with a short, plain report: what you did, what you found (exact numbers, files and lines), and anything left. Nobody can answer questions while you work.`,
             protectedParts, history: [{ role: 'user', provenance: 'owner', text: `Task from Rocket's builder (working for the owner):\n${task}` }],
             tools: tools.filter((t) => t.name !== 'agent'), model: i.model, cheap: i.cheap, budget: i.budget,
-            approve: i.askFirst ? i.approve : undefined, ask: i.approve, mustAsk: i.mustAsk, onEvent: sink, onLedger: i.onLedger, execute,
+            approve: i.askFirst ? i.approve : undefined, ask: i.approve, mustAsk: i.mustAsk, onEvent: sink, onLedger: (e) => i.onLedger({ ...e, helper: true }), onLimit: i.onLimit, execute,
           }).finally(() => { helper = false })
           subAgentWrites += r.writes
           return `Sub-agent's report (${r.status === 'done' ? 'finished' : r.status.replace(/_/g, ' ')}):\n${r.text || '(no report)'}`
@@ -141,6 +145,8 @@ export async function quickBuild(i: QuickBuildInput): Promise<QuickBuildResult> 
     onLedger: i.onLedger,
     inbox: i.inbox,
     onHistory: i.onHistory,
+    review: i.review,
+    onLimit: i.onLimit,
     execute,
   })
   i.turnEnded?.()

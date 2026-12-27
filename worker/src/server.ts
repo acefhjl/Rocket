@@ -12,6 +12,14 @@ export interface Handlers {
   route(method: string, path: string, body: any): Promise<{ status: number; body: unknown }>
   /** GET of a file kept on this computer (a file sent in a chat, a Canvas file): its place on disk and its name. */
   file?(path: string): Promise<{ path: string; name: string } | undefined>
+  /** Pages anyone with their link may open: the one that turns on alerts (see features/alerts.ts). */
+  page?(method: string, url: URL, body: () => Promise<any>): Promise<{ status: number; type: string; body: string | Buffer; headers?: Record<string, string> } | undefined>
+}
+
+/** Those pages load nothing from anywhere else, and never pass their link on. */
+const PAGE_HEADERS = {
+  'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff', 'cache-control': 'no-store',
 }
 
 /**
@@ -51,6 +59,19 @@ export function createServer(secrets: string | SecretStore, handlers: Handlers, 
     const send = (status: number, body: unknown) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)) }
     const url = URL.parse(req.url ?? '/', 'http://localhost')
     if (!url) return send(400, { error: 'bad address' })
+    if (handlers.page && url.pathname.startsWith('/__rocket/')) {
+      const small = async () => {
+        const parts: Buffer[] = []
+        let size = 0
+        for await (const chunk of req) { parts.push(chunk); size += chunk.length; if (size > 10_000) throw new Error('too long') }
+        return JSON.parse(Buffer.concat(parts).toString('utf8'))
+      }
+      const r = await handlers.page(req.method ?? 'GET', url, small)
+      if (!r) return send(404, { error: 'not found' })
+      res.writeHead(r.status, { 'content-type': r.type, ...PAGE_HEADERS, ...r.headers })
+      res.end(req.method === 'HEAD' ? undefined : r.body)
+      return
+    }
     if (opts.preview?.handles(req)) return opts.preview.serve(req, res)
     if (url.pathname === '/health') return send(200, { ok: true, version: VERSION, claimed: store.get() !== null })
     if (url.pathname === '/claim' && req.method === 'POST') {
