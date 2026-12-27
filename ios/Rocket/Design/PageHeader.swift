@@ -64,9 +64,11 @@ extension View {
     /// A bar at the top or the bottom that stays put while the page scrolls. The page ends just before the bar: behind the
     /// buttons and the clock it's one plain color, so no words show through them. iOS's own edge effect is off, because
     /// that one blurs words into the buttons at the top, and draws a line and a gray block at the bottom.
-    func floatingBar<Bar: View>(_ edge: VerticalEdge, into color: Color = .ground, fade: CGFloat = 24, @ViewBuilder _ bar: () -> Bar) -> some View {
-        scrollEdgeEffectHidden(true, for: edge == .top ? .top : .bottom)
-            .safeAreaBar(edge: edge, spacing: 0) { bar().background { BarFade(edge: edge, color: color, fade: fade) } }
+    /// At the top the page starts below the soft part, so a title or a first row is never dimmed before you scroll.
+    func floatingBar<Bar: View>(_ edge: VerticalEdge, into color: Color = .ground, fade: CGFloat? = nil, @ViewBuilder _ bar: () -> Bar) -> some View {
+        let fade = fade ?? (edge == .top ? 14 : 24)
+        return scrollEdgeEffectHidden(true, for: edge == .top ? .top : .bottom)
+            .safeAreaBar(edge: edge, spacing: edge == .top ? 10 : 0) { bar().background { BarFade(edge: edge, color: color, fade: fade) } }
     }
 }
 
