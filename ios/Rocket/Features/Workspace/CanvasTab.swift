@@ -66,7 +66,14 @@ struct CanvasTab: View {
         let canvas = model.canvas(slug)
         ZStack {
             if model.canvases[slug] == nil, !model.demo {
-                PageNote(text: model.canvasRead[slug] == nil ? nil : "Rocket couldn’t read the Canvas just now. Check your connection.", problem: true).frame(maxHeight: .infinity)
+                VStack(spacing: 0) {
+                    PageNote(text: model.canvasRead[slug] == nil ? nil : "Rocket couldn’t read the Canvas just now. Check your connection.", problem: true)
+                    if model.canvasRead[slug] != nil {
+                        Button("Try again") { model.canvasRead[slug] = nil; Task { await model.loadCanvas(slug) } }
+                            .buttonStyle(CompactCapsuleStyle(height: 44))
+                    }
+                }
+                .frame(maxHeight: .infinity)
             } else if canvas.items.isEmpty, !built { EmptyCanvas().transition(.opacity) } else { page(canvas).transition(.opacity) }
         }
         .animation(.smooth(duration: 0.3), value: canvas.items.isEmpty)
