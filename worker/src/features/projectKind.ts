@@ -70,13 +70,12 @@ export function iphonePrompt(k: ProjectKinds, sources: Record<string, string>, g
   if (!k.iphone) return ''
   const folder = k.iphone.split('/')[0]
   const from = sources[folder]
-  const repo = from
-    ? `${folder}/ was copied from the owner's repository ${from}`
-    : folder !== '.' ? `If ${folder}/ was copied in from one of the owner's repositories (list_repos shows them), that repository` : "The project's own repository"
+  const where = from ? `${folder}/ was copied from the owner's repository ${from}, and its workflow builds the app on the Mac.`
+    : `The workflow that builds it on the Mac is in the app's own repository${folder === '.' ? '' : `, which ${folder}/ was copied from`} (list_repos shows the owner's). If there isn't one yet, make the repository and the workflow.`
   const address = from ? gitAddress(from.split('/')[0], from.split('/')[1]) : gitAddress('OWNER', 'NAME')
   return `# This project's iPhone app (${k.iphone})
 It can only be built and run on a Mac, and the owner's GitHub has one. Never try to build it on this Linux computer: no Swift toolchains, iPhone SDKs, linkers or signing tools. The parts that aren't Swift (Rust, JavaScript) can be checked here.
-To build it: make the change in the project's files. ${repo}${from ? ', which' : ''} has the workflow that builds it on the Mac: clone it to a folder under /tmp (git clone ${address} works without a sign-in, and so does push), copy your changed files over, commit, push, and follow the run. While you wait, print a line at every check. Then download the .ipa it made and send_file it. That is all part of the job; don't ask first.
+To build it: make the change in the project's files. ${where} Clone that repository to a folder under /tmp (git clone ${address}; clone and push both work without a sign-in), copy your changed files over, commit, push, and follow the run. While you wait, print a line at every check. Then download the .ipa it made and send_file it. That is all part of the job; don't ask first.
 When the owner says something doesn't work, or you change what happens after a tap: have the same Mac run do on the iPhone simulator exactly what the owner did, start to finish, with a UI test (XCUITest: open the app, tap, pick the file, come back), and check what is on the screen afterwards. Look at its screenshot yourself. Send the .ipa when that passes.
 A test with a pretend version of an iPhone part (a made-up file picker) shows nothing about the real one, so never report it as tested. If you couldn't try the real thing on the simulator, say so in the first sentence of your reply.`
 }

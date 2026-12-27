@@ -246,6 +246,8 @@ describe('what the AI is told before it starts', () => {
     expect(s).toContain('Game/native/ios')
     expect(s).toMatch(/only be built and run on a Mac/)
     expect(s).toMatch(/simulator/)
+    // Copied in with clone_repo: the repository is named, so the AI doesn't have to find it.
+    expect(await systemFor({ ...ios, '.rocket/sources.json': '{"Game":"me/Game"}' })).toMatch(/copied from the owner's repository me\/Game[\s\S]*git clone \S+me\/Game\.git;/)
   })
 
   it("doesn't have to ask before using the owner's own GitHub", () => {
