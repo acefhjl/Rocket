@@ -30,7 +30,14 @@ struct PlanTab: View {
                         Text("\(steps.filter { $0.status == .done }.count) of \(steps.count) done").tkFont(15).foregroundStyle(Color.soft).padding(.horizontal, 6)
                     }
                 }
-                if steps.isEmpty { firstPlan } else {
+                if steps.isEmpty, !model.demo, model.plansRead[slug] != true {
+                    // Not read yet, or it couldn't be: never as if there were no plan.
+                    PageNote(text: model.plansRead[slug] == false ? "Rocket couldn’t read the plan just now. Check your connection." : nil, problem: true)
+                    if model.plansRead[slug] == false {
+                        Button("Try again") { Task { model.plansRead[slug] = nil; await model.loadRoadmap(slug) } }
+                            .buttonStyle(CompactCapsuleStyle(height: 44)).frame(maxWidth: .infinity)
+                    }
+                } else if steps.isEmpty { firstPlan } else {
                     SegmentBar(parts: steps.map { $0.status == .done ? 1 : $0.status == .inProgress ? 0.5 : 0 }).padding(.horizontal, 6)
                     RKGroup {
                         ForEach(Array(steps.enumerated()), id: \.element.id) { i, m in

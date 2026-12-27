@@ -200,6 +200,26 @@ final class ScreenshotTests: XCTestCase {
         for v in stride(from: field.frame.maxY / app.frame.height + 0.012, to: 0.999, by: 0.004) { XCTAssertEqual(colour(picture, 0.01, v), [10, 10, 12, 255], "Something shows beside the bottom bar at \(v)") }
     }
 
+    /// While the AI works, Rocket goes on running after you leave it, so it can say when it's done. Without work, iOS puts
+    /// it to sleep like any app.
+    func testRocketStaysAwakeWhileTheAIWorks() {
+        let app = XCUIApplication()
+        func leave(_ screen: String) {
+            app.launchArguments = ["-demo", "-appearance", "dark", "-screen", screen]
+            app.launch()
+            XCTAssertTrue(app.descendants(matching: .any)["appPill"].firstMatch.waitForExistence(timeout: 20))
+            sleep(2)
+            XCUIDevice.shared.press(.home)
+        }
+        leave("workspace-unfinished")
+        XCTAssertTrue(app.wait(for: .runningBackgroundSuspended, timeout: 60), "It never went to sleep, so this test proves nothing: \(app.state.rawValue)")
+        app.terminate()
+        leave("workspace-stay-awake")
+        XCTAssertFalse(app.wait(for: .runningBackgroundSuspended, timeout: 75))
+        XCTAssertEqual(app.state, .runningBackground)
+        app.terminate()
+    }
+
     /// Notifications has a page of its own, also reached from the line over the message box when they're off.
     func testNotificationsPage() {
         let app = XCUIApplication()

@@ -105,7 +105,7 @@ extension GitHubAPI {
 extension RocketDataRepo {
     public func canvas(_ slug: String) async throws -> Canvas {
         guard let f = try await api.getFile(owner: owner, repo: Self.name, path: "projects/\(slug)/canvas.json") else { return Canvas() }
-        return (try? JSONCoding.decoder.decode(Canvas.self, from: f.content)) ?? Canvas()
+        return try JSONCoding.decoder.decode(Canvas.self, from: f.content)
     }
 
     @discardableResult

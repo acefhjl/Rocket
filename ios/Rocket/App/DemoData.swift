@@ -141,6 +141,7 @@ extension AppModel {
                 buildComputer.events["club-scores"] = [WorkerEvent(type: "text", text: "Writing src/Login.tsx", jobId: "demo-job")]
             }
         }
+        if LaunchOptions.screen == "workspace-stay-awake" { StayAwake.shared.working = true }
         if LaunchOptions.screen == "workspace-steer" {
             threads["club-scores"]! += [
                 ChatMessage(threadId: "club-scores", parentId: nil, role: .owner, provenance: .owner, text: "Build the scoreboard"),

@@ -324,6 +324,7 @@ enum CanvasShelf {
     static func canvas(_ slug: String) -> RocketCore.Canvas? {
         (try? Data(contentsOf: file(slug, "json"))).flatMap { try? JSONCoding.decoder.decode(RocketCore.Canvas.self, from: $0) }
     }
+    static func forget(_ slug: String) { try? FileManager.default.removeItem(at: file(slug, "json")) }
     static func keep(_ c: RocketCore.Canvas, _ slug: String) { write(try? JSONCoding.encoder.encode(c), file(slug, "json")) }
 
     static func picture(_ ref: String) async -> UIImage? {

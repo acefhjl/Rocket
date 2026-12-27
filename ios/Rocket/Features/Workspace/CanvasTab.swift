@@ -65,7 +65,9 @@ struct CanvasTab: View {
     var body: some View {
         let canvas = model.canvas(slug)
         ZStack {
-            if canvas.items.isEmpty, !built { EmptyCanvas().transition(.opacity) } else { page(canvas).transition(.opacity) }
+            if model.canvases[slug] == nil, !model.demo {
+                PageNote(text: model.canvasRead[slug] == nil ? nil : "Rocket couldn’t read the Canvas just now. Check your connection.", problem: true).frame(maxHeight: .infinity)
+            } else if canvas.items.isEmpty, !built { EmptyCanvas().transition(.opacity) } else { page(canvas).transition(.opacity) }
         }
         .animation(.smooth(duration: 0.3), value: canvas.items.isEmpty)
         .overlay(alignment: .bottomTrailing) { add.padding(.trailing, 14).padding(.bottom, 4) }

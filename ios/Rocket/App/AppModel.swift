@@ -34,7 +34,10 @@ final class AppModel {
     /// How hard the AI thinks, remembered per project ("default" is the last one picked anywhere). Kept on this phone.
     var thinkingPicks: [String: String] = UserDefaults.standard.dictionary(forKey: "thinkingPicks") as? [String: String] ?? [:]
     var projects = ProjectsIndex()
-    var roadmaps: [String: Roadmap] = [:]
+    /// Kept on the phone too: after iOS closed Rocket, an app with a plan opened as if it had none.
+    var roadmaps: [String: Roadmap] = [:] { didSet { if !demo, roadmaps != oldValue { PlanShelf.keep(roadmaps) } } }
+    /// Whether an app's plan was read since Rocket opened, or couldn't be.
+    var plansRead: [String: Bool] = [:]
     var threads: [String: [ChatMessage]] = [:] { didSet { if !demo { ChatStore.shared.save(threads: threads, activeChat: activeChat) } } }   // keyed by chat (thread) id; a project's first chat id is its slug
     var chatLists: [String: [ChatThread]] = [:]   // slug -> its chats
     var activeChat: [String: String] = [:] { didSet { if !demo { ChatStore.shared.save(threads: threads, activeChat: activeChat) } } }        // slug -> the chat on screen
@@ -1202,7 +1205,8 @@ final class AppModel {
 
     func loadRoadmap(_ slug: String) async {
         guard !demo, let repo = dataRepo else { return }
-        if let r = try? await repo.roadmap(slug) { roadmaps[slug] = r }
+        do { roadmaps[slug] = try await repo.roadmap(slug); plansRead[slug] = true }
+        catch { if plansRead[slug] != true { plansRead[slug] = false } }
     }
 
     func updateRoadmap(_ slug: String, _ message: String, _ change: @escaping (inout Roadmap) -> Void) {
@@ -1247,6 +1251,9 @@ final class AppModel {
             for id in Set([old.slug] + (chatLists[old.slug] ?? []).map(\.id) + [activeChat[old.slug]].compactMap { $0 }) { threads[id] = nil }
             chatLists[old.slug] = nil
             activeChat[old.slug] = nil
+            roadmaps[old.slug] = nil
+            canvases[old.slug] = nil
+            CanvasShelf.forget(old.slug)
         }
     }
 
@@ -1260,7 +1267,7 @@ final class AppModel {
 
     func clearCache() {
         forgetChats()
-        canvases = [:]; canvasShapes = [:]
+        canvases = [:]; canvasShapes = [:]; roadmaps = [:]; plansRead = [:]
         UserDefaults.standard.removeObject(forKey: "canvasShapes")
         CanvasShelf.clear(); SentPhotos.clear()
         CrashReports.shared.clear()
@@ -1274,6 +1281,7 @@ final class AppModel {
         if !demo, let snap = ChatStore.shared.load() {
             threads = snap.threads
             activeChat = snap.activeChat
+            roadmaps = PlanShelf.load()
             let waiting = WaitingChats.load()
             queuedChats = waiting.queued; pendingSends = waiting.unsent
         }
@@ -1296,6 +1304,19 @@ final class AppModel {
     }
 }
 
+
+/// Every app's plan as it was last seen, on this phone.
+enum PlanShelf {
+    private static var file: URL { URL.applicationSupportDirectory.appending(path: "plans.json") }
+    static func load() -> [String: Roadmap] {
+        (try? Data(contentsOf: file)).flatMap { try? JSONCoding.decoder.decode([String: Roadmap].self, from: $0) } ?? [:]
+    }
+    static func keep(_ plans: [String: Roadmap]) {
+        guard !plans.isEmpty else { try? FileManager.default.removeItem(at: file); return }
+        try? FileManager.default.createDirectory(at: .applicationSupportDirectory, withIntermediateDirectories: true)
+        try? JSONCoding.encoder.encode(plans).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+}
 
 /// A little more time from iOS to finish something small when the app is left halfway through it.
 @MainActor final class BackgroundTime {
