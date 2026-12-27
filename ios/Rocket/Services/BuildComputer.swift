@@ -42,6 +42,8 @@ struct WorkerEvent: Identifiable, Equatable {
     var title: String?
     /// Files the AI sent with the reply.
     var files: [ChatFile]?
+    /// Messages sent while it worked that it never read (their ids).
+    var unread: [String]?
     /// A thought still streaming in (more of it arrives until the step ends).
     var streaming = false
 }
@@ -965,6 +967,7 @@ final class BuildComputer {
     private func worked(_ ev: inout WorkerEvent, _ obj: [String: Any]) {
         ev.steps = ChatStep.list(obj["steps"])
         ev.files = ChatFile.list(obj["files"])
+        ev.unread = obj["unread"] as? [String]
         ev.title = (obj["title"] as? String) ?? jobTitles[ev.jobId]
         ev.workedMs = (obj["workedMs"] as? Int) ?? jobStarted[ev.jobId].map { Int(Date().timeIntervalSince($0) * 1000) }
     }

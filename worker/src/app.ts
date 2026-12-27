@@ -193,7 +193,7 @@ interface Waiting { requestId: string; actionHash: string; expiresAt: number; ac
 export type JobStep = { kind: 'thought'; text: string } | { kind: 'tool'; name: string; ok: boolean; target?: string; input?: string; output?: string } | { kind: 'note'; text: string }
 /** A file the AI sent the owner in the chat (kept on this computer under files/<id>/<name>). */
 export interface SentFile { id: string; name: string; size: number }
-interface RunningJob { /** What it's working on, in a few words. */ title?: string; files?: SentFile[]; id: string; slug: string; kind: string; status: string; result?: string; waiting?: Waiting; contextTokens?: number; inbox?: Note[]; threadId?: string; text?: string; commitSha?: string; costUsd?: number; error?: string; stop?: boolean; steps?: JobStep[]; startedAt?: number; stepChars?: number; workedMs?: number; split?: ContextSplit }
+interface RunningJob { /** What it's working on, in a few words. */ title?: string; files?: SentFile[]; id: string; slug: string; kind: string; status: string; result?: string; waiting?: Waiting; contextTokens?: number; inbox?: Note[]; /** Messages it took but ended without reading (their ids): the phone sends them again. */ unread?: string[]; threadId?: string; text?: string; commitSha?: string; costUsd?: number; error?: string; stop?: boolean; steps?: JobStep[]; startedAt?: number; stepChars?: number; workedMs?: number; split?: ContextSplit }
 
 const MAX_STEPS = 400
 /** Thinking kept per reply in rocket-data (the live list on the phone shows all of it). */
@@ -782,6 +782,14 @@ export function createApp(d: AppDeps): Handlers & { jobs: Map<string, RunningJob
   }
 
   /** Run a job in the project's queue. Emits queued / started / progress / done / failed. */
+  /** What the owner said while it worked that came too late to be read (the reply was being saved, or this kind of run doesn't
+   *  listen). After Stop nothing is sent again: they ended it. */
+  function unreadOf(job: RunningJob): { unread?: string[] } {
+    const ids = (job.inbox ?? []).map((n) => n.id).filter((id): id is string => !!id)
+    job.inbox = undefined
+    return ids.length && !job.stop ? { unread: ids } : {}
+  }
+
   function startJob(slug: string, kind: string, b: AiRequest | undefined, work: (ctx: { job: RunningJob; emit: (e: object) => void; approve: QuickBuildInput['approve']; onEvent: (e: HarnessEvent) => void; onLedger: QuickBuildInput['onLedger'] }) => Promise<object>) {
     const id = randomUUID()
     const job: RunningJob = { id, slug, kind, status: 'queued' }
@@ -834,8 +842,9 @@ export function createApp(d: AppDeps): Handlers & { jobs: Map<string, RunningJob
         // The job itself is done; how the run ended (paused at a limit, out of turns…) rides as `result`, so GET /jobs/:id reads as finished.
         // Read back by GET /jobs/:id when the phone missed the end (it shows the reply's "Worked for" list too).
         const worked = workedOf(job, now())
-        Object.assign(job, { ...out, status: 'done', result: (out as any)?.status, ...worked })
-        emit({ type: 'done', ...out, ...(job.contextTokens ? { contextTokens: job.contextTokens } : {}), ...(job.split ? { contextSplit: job.split } : {}), ...worked })
+        const late = unreadOf(job)
+        Object.assign(job, { ...out, status: 'done', result: (out as any)?.status, ...worked, ...late })
+        emit({ type: 'done', ...out, ...late, ...(job.contextTokens ? { contextTokens: job.contextTokens } : {}), ...(job.split ? { contextSplit: job.split } : {}), ...worked })
       } catch (e: any) {
         const status = e?.statusCode ?? e?.status
         const problem = status ? classifyProviderError(status, e?.data ?? e?.responseBody, e?.responseHeaders) : 'other'
@@ -845,9 +854,10 @@ export function createApp(d: AppDeps): Handlers & { jobs: Map<string, RunningJob
         const provider = b?.connection?.preset && b.connection.preset !== 'oneprovider' ? (b.connection.name ?? 'The AI provider') : undefined
         const message = provider ? said.replace(/OneProvider's cabinet/g, `${provider}'s dashboard`).replace(/OneProvider/g, provider) : said
         const worked = workedOf(job, now())
-        Object.assign(job, { status: 'failed', error: message, ...worked })
+        const late = unreadOf(job)
+        Object.assign(job, { status: 'failed', error: message, ...worked, ...late })
         if (data) await data.apply({ kind: 'error_log', entry: { at: isoNow(now()), job: id, kind, message, slug } }).catch(() => undefined)
-        emit({ type: 'failed', message, ...worked })
+        emit({ type: 'failed', message, ...late, ...worked })
       } finally {
         stoppers.delete(id)
         commands.end(id)
@@ -976,6 +986,12 @@ export function createApp(d: AppDeps): Handlers & { jobs: Map<string, RunningJob
     if (!dir || !d.previews.runCollect) return d.previews.run(slug, cmd)
     const r = await d.previews.runCollect(slug, cmd)
     return r.text + (await saveCommandChanges(dir, r))
+  }
+
+  /** A command or a check of a plan's step. A long one gets its 20 minutes; a stuck one comes back after a few, and Stop ends it at once. */
+  const planCommand = (slug: string, before: string, c: { job: RunningJob; emit: (e: object) => void; onEvent: (e: HarnessEvent) => void }) => async (cmd: string) => {
+    await syncPreview(slug, before)
+    return runCommandFor(slug, c.emit, projectDir(slug), { job: c.job, signal: (c.onEvent as EventSink).signal })(cmd, { minutes: 20, helper: true })
   }
 
   /** Writes the files a command changed on the project's computer into the project, so they are saved with the reply. */
@@ -1784,7 +1800,7 @@ export function createApp(d: AppDeps): Handlers & { jobs: Map<string, RunningJob
           const r = await runQuickChecklist({
             projectDir: dir, rules: await fs.readFile(path.join(dir, '.rocket', 'rules.md'), 'utf8').catch(() => ''), projectNotes: '',
             model, cheap, budget: await budgetFor(b), askFirst: !!b.askFirst, allowFileProtocol: d.allowFileProtocol,
-            approve: c.approve, runCommand: async (cmd: string) => { await syncPreview(b.slug, before); return runCommandFor(b.slug, c.emit, projectDir(b.slug))(cmd) },
+            approve: c.approve, runCommand: planCommand(b.slug, before, c), inbox: () => (c.job.inbox ?? []).splice(0),
             onEvent: c.onEvent, onLedger: c.onLedger, milestone: ms, autoRun: b.autoRun ?? !b.askFirst, shouldStop: () => !!c.job.stop,
             extraProtected: ctx.extraProtected, extraTools: ctx.extraTools, extraExecute: ctx.extraExecute, mustAsk: ctx.mustAsk,
           })
@@ -1906,7 +1922,7 @@ export function createApp(d: AppDeps): Handlers & { jobs: Map<string, RunningJob
           const input = {
             projectDir: dir, rules: await fs.readFile(path.join(dir, '.rocket', 'rules.md'), 'utf8').catch(() => ''), projectNotes: '',
             model, cheap, budget: await budgetFor(b, limit), askFirst: !b.autoRun, allowFileProtocol: d.allowFileProtocol,
-            approve: c.approve, runCommand: async (cmd: string) => { await syncPreview(b.slug, before); return runCommandFor(b.slug, c.emit, projectDir(b.slug))(cmd) },
+            approve: c.approve, runCommand: planCommand(b.slug, before, c), inbox: () => (c.job.inbox ?? []).splice(0),
             onEvent: c.onEvent, onLedger: c.onLedger, milestone: ms, slug: ms.spec_slug!, autoRun: !!b.autoRun,
             extraProtected: ctx.extraProtected, extraTools: ctx.extraTools, extraExecute: ctx.extraExecute, mustAsk: ctx.mustAsk,
           }
@@ -2117,7 +2133,7 @@ export function createApp(d: AppDeps): Handlers & { jobs: Map<string, RunningJob
         if (!j || over()) return late
         const notes = [images.length ? await saveChatPhotos(projectDir(j.slug), images) : '', files.length ? await saveChatFiles(projectDir(j.slug), files) : ''].filter(Boolean)
         if (over()) return late
-        ;(j.inbox ??= []).push({ text: [text, ...notes].join('\n\n'), said: text, ...(images.length ? { images } : {}) })
+        ;(j.inbox ??= []).push({ ...(ID.test(b.messageId ?? '') ? { id: b.messageId } : {}), text: [text, ...notes].join('\n\n'), said: text, ...(images.length ? { images } : {}) })
         titleRun(j, text)
         const thread = ID.test(b.threadId ?? '') ? b.threadId : j.threadId ?? j.slug
         await recordMessage(thread, { id: b.messageId, role: 'owner', provenance: 'owner', text: `Steering: ${text}` }).catch(() => undefined)

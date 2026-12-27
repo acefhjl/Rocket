@@ -115,7 +115,7 @@ extension AppModel {
         let key = chatKey(slug)
         let gone = OwnerWords.after(message.id, in: visibleThread(slug))
         guard !gone.isEmpty else { return }
-        let next = QueuedChat(text: OwnerWords.rewritten(message.text, as: text), images: images, files: files, earlier: earlier, chat: key, replaces: message.id)
+        let next = QueuedChat(text: OwnerWords.rewritten(message.text, as: text), images: images, files: files, earlier: earlier, chat: key, replaces: message.id, hides: gone)
         guard !demo, let job = buildComputer.runningJob[slug] else {
             if demo { buildComputer.runningJob[slug] = nil }
             await hideMessages(slug, gone, chat: key)
@@ -124,7 +124,8 @@ extension AppModel {
         }
         // First in line: it goes the moment the run has stopped.
         queuedChats[slug, default: []].insert(next, at: 0)
-        Task { await self.hideMessages(slug, gone, chat: key) }
+        // Only on this phone until it goes, so it can still come back ("Don't send this").
+        setChat(slug, key) { $0.hidden = Array(Set(($0.hidden ?? []) + gone)) }
         if (jobThreads[job] ?? key) == key { await stopChat(slug: slug) }
     }
 
@@ -202,13 +203,39 @@ extension AppModel {
     private func sendWaiting(_ q: QueuedChat, _ slug: String) async {
         let key = q.chat ?? chatKey(slug)
         // An edited message: what the stopped run still said goes too.
-        if let old = q.replaces { await hideMessages(slug, OwnerWords.after(old, in: threads[key] ?? []), chat: key) }
+        let gone = q.hides + (q.replaces.map { OwnerWords.after($0, in: threads[key] ?? []) } ?? [])
+        if !gone.isEmpty { await hideMessages(slug, Array(Set(gone)), chat: key) }
         await sendChat(q.text, slug: slug, milestoneId: chat(slug, key)?.milestoneId, images: q.images, files: q.files, earlier: q.earlier, chat: key)
     }
 
     func chat(_ slug: String, _ key: String) -> ChatThread? { chats(slug).first { $0.id == key } }
 
-    func unqueue(_ slug: String, _ id: UUID) { queuedChats[slug]?.removeAll { $0.id == id } }
+    /// "Don't send this" on a waiting message. One that was edited comes back as it was.
+    func unqueue(_ slug: String, _ id: UUID) {
+        guard let q = queuedChats[slug]?.first(where: { $0.id == id }) else { return }
+        queuedChats[slug]?.removeAll { $0.id == id }
+        guard !q.hides.isEmpty, let key = q.chat else { return }
+        setChat(slug, key) { $0.hidden = ($0.hidden ?? []).filter { !q.hides.contains($0) } }
+    }
+
+    /// Sent while the AI worked, but its reply was already being saved (or that kind of run doesn't listen): they go now, as
+    /// one message of their own, instead of staying in the chat unanswered.
+    func sendUnread(_ slug: String, chat run: String, _ ids: [String]) async {
+        // It's in the chat it was written in, which needn't be the run's own (a run from the Plan tab has one of its own).
+        func home() -> String? { threads.first { $0.value.contains { ids.contains($0.id) } }?.key }
+        if home() == nil { for key in Set([run, chatKey(slug)]) { _ = await loadThread(slug, chat: key) } }
+        if let key = home() {
+            let late = (threads[key] ?? []).filter { ids.contains($0.id) }
+            var next = QueuedChat(text: late.map { OwnerWords.asked($0.text) }.filter { !$0.isEmpty }.joined(separator: "\n\n"), chat: key, hides: late.map(\.id))
+            for m in late {
+                let sent = await SentPhotos.again(m)
+                next.images += sent.photos; next.files += sent.files; next.earlier += sent.missing
+            }
+            next.images = Array(next.images.prefix(6)); next.files = Array(next.files.prefix(10))
+            queuedChats[slug, default: []].insert(next, at: 0)
+        }
+        if buildComputer.runningJob[slug] == nil { sendNextWaiting(slug) }
+    }
 
     private func setChat(_ slug: String, _ key: String, _ change: (inout ChatThread) -> Void) {
         // Never re-create a deleted chat from a stale context update.
@@ -232,6 +259,8 @@ struct QueuedChat: Identifiable, Equatable, Codable {
     var chat: String? = nil
     /// The message it was edited from; that one and everything after it go.
     var replaces: String? = nil
+    /// What leaves the chat when it goes: the same words sent before, that never got an answer or were edited.
+    var hides: [String] = []
 }
 
 /// Messages that haven't gone yet, kept on this phone: closing Rocket (or iOS closing it) lost them.

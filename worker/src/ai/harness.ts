@@ -85,7 +85,7 @@ export interface TurnOptions {
 }
 
 /** Something the owner sent while the AI worked: what the AI reads (with where its photos and files are), and their own words. */
-export interface Note { text: string; said: string; images?: { mime: string; b64: string }[] }
+export interface Note { /** The message in the chat. */ id?: string; text: string; said: string; images?: { mime: string; b64: string }[] }
 
 export interface TurnResult {
   status: 'done' | 'paused_cap' | 'stopped_malformed' | 'stopped_turns' | 'stopped_time'
@@ -304,6 +304,8 @@ async function turnLoop(o: TurnOptions): Promise<TurnResult> {
   const protTokens = o.protectedParts.reduce((a, p) => a + estimateTokens(p), 0)
   if (protTokens > protectedBudget(point)) o.onEvent?.({ type: 'text', text: 'Your Rules, notes and Remember items are getting long; that slows the AI down and costs more.' })
 
+  // Said before this turn began (while it waited in line, or during the check before it).
+  takeSteering()
   for (let turn = 0; turn < maxTurns; turn++) {
     if (now() - started > (o.maxMs ?? Infinity)) return { status: 'stopped_time', text: lastText, history, writes, costUsd }
 

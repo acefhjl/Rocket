@@ -1110,7 +1110,8 @@ final class AppModel {
             UserDefaults.standard.set(contextSplits, forKey: "contextSplits")
         }
         // Queue / Stop & send / an edited message: the next one waiting goes now.
-        sendNextWaiting(slug)
+        if let unread = event.unread, !unread.isEmpty { Task { await self.sendUnread(slug, chat: key, unread) } }
+        else { sendNextWaiting(slug) }
         // Compacts on its own at 80% of the model's window.
         if key == chatKey(slug), contextFraction(slug) >= ChatContext.autoCompactAt, canCompact(slug) {
             Task { await self.compactChat(slug) }
