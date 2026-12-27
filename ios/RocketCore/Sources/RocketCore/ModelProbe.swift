@@ -36,27 +36,24 @@ public struct ModelProbeResult: Equatable, Sendable {
 }
 
 public enum ModelProbe {
-    /// The most a test answer may use. Models that think first need room for it; a one-word answer costs the same.
-    static let room = 4096
-
     /// A 1×1 PNG used only to ask whether the model can see a picture.
     public static let tinyPNG = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==")!
 
     public static func chatBody(model: String, wire: AIConnection.Wire) -> [String: Any] {
         if wire == .anthropic {
-            return ["model": model, "max_tokens": room, "messages": [["role": "user", "content": "Reply with the single word pong."]]]
+            return ["model": model, "max_tokens": 16, "messages": [["role": "user", "content": "Reply with the single word pong."]]]
         }
-        return ["model": model, "max_tokens": room, "messages": [["role": "user", "content": "Reply with the single word pong."]]]
+        return ["model": model, "max_tokens": 16, "messages": [["role": "user", "content": "Reply with the single word pong."]]]
     }
 
     /// Tool test: offer one tool and hint the model to call it (OneProvider rewrites forced tool_choice).
     public static func toolsBody(model: String, wire: AIConnection.Wire) -> [String: Any] {
         let tool = ["name": "ping", "description": "Return pong. Call this.", "input_schema": ["type": "object", "properties": [:] as [String: Any], "additionalProperties": false]] as [String: Any]
         if wire == .anthropic {
-            return ["model": model, "max_tokens": room, "tools": [tool], "messages": [["role": "user", "content": "Call the ping tool now."]]]
+            return ["model": model, "max_tokens": 32, "tools": [tool], "messages": [["role": "user", "content": "Call the ping tool now."]]]
         }
         let oai = ["type": "function", "function": ["name": "ping", "description": "Return pong. Call this.", "parameters": ["type": "object", "properties": [:] as [String: Any]]]] as [String: Any]
-        return ["model": model, "max_tokens": room, "tools": [oai], "messages": [["role": "user", "content": "Call the ping tool now."]]]
+        return ["model": model, "max_tokens": 32, "tools": [oai], "messages": [["role": "user", "content": "Call the ping tool now."]]]
     }
 
     public static func visionBody(model: String, wire: AIConnection.Wire) -> [String: Any] {
@@ -66,13 +63,13 @@ public enum ModelProbe {
                 ["type": "image", "source": ["type": "base64", "media_type": "image/png", "data": b64]],
                 ["type": "text", "text": "Reply with the single word pong."],
             ]
-            return ["model": model, "max_tokens": room, "messages": [["role": "user", "content": content]]]
+            return ["model": model, "max_tokens": 16, "messages": [["role": "user", "content": content]]]
         }
         let content: [[String: Any]] = [
             ["type": "text", "text": "Reply with the single word pong."],
             ["type": "image_url", "image_url": ["url": "data:image/png;base64,\(b64)"]],
         ]
-        return ["model": model, "max_tokens": room, "messages": [["role": "user", "content": content]]]
+        return ["model": model, "max_tokens": 16, "messages": [["role": "user", "content": content]]]
     }
 
     public static func sawToolCall(status: Int, body: Data, wire: AIConnection.Wire) -> Bool {
