@@ -38,6 +38,8 @@ struct WorkerEvent: Identifiable, Equatable {
     /// The finished run's step list and how long it took (they go on the reply).
     var steps: [ChatStep]?
     var workedMs: Int?
+    /// What the finished run worked on, in a few words.
+    var title: String?
     /// Files the AI sent with the reply.
     var files: [ChatFile]?
     /// A thought still streaming in (more of it arrives until the step ends).
@@ -59,6 +61,8 @@ final class BuildComputer {
     var events: [String: [WorkerEvent]] = [:]
     /// Tool names each running job used (to tell a clone or a plain answer from a new app version).
     var jobTools: [String: [String]] = [:]
+    /// What each running job is working on, in a few words, as the AI put it. A message sent along the way can change it.
+    var jobTitles: [String: String] = [:]
     /// Jobs that build by their nature (play a milestone, publish): they show "Building" from the start.
     var buildJobs: Set<String> = []
     /// True only while the run really changes the app (it has written a file or run a build step, or it is a build job).
@@ -694,13 +698,13 @@ final class BuildComputer {
     /// The app was deleted: its run no longer shows, now or after a relaunch.
     func forgetRun(_ slug: String) {
         guard let job = runningJob[slug] else { return }
-        runningJob[slug] = nil; jobStarted[job] = nil; events[slug] = nil; jobTools[job] = nil; buildJobs.remove(job)
+        runningJob[slug] = nil; jobStarted[job] = nil; events[slug] = nil; jobTools[job] = nil; jobTitles[job] = nil; buildJobs.remove(job)
         live.finish(job: job, ok: false, line: "Stopped")
     }
 
     /// Signed out or wiped: nothing about past runs stays on the phone.
     func forgetRunning() {
-        runningJob = [:]; jobStarted = [:]; events = [:]; jobTools = [:]; buildJobs = []
+        runningJob = [:]; jobStarted = [:]; events = [:]; jobTools = [:]; jobTitles = [:]; buildJobs = []
         live.endLeftovers(except: [])
     }
 
@@ -710,6 +714,7 @@ final class BuildComputer {
         for run in LiveRun.list(r["jobs"]) where runningJob[run.slug] == nil && !endedJobs.contains(run.id) {
             if let at = run.startedAt { jobStarted[run.id] = at }
             if let thread = run.threadId { app.jobThreads[run.id] = thread }
+            if let title = run.title { jobTitles[run.id] = title }
             track(run.id, for: run.slug, building: run.building)
         }
         await catchUp(app)
@@ -743,6 +748,7 @@ final class BuildComputer {
                 } else {
                     runningJob[slug] = nil
                     jobStarted[job] = nil
+                    jobTitles[job] = nil
                     buildJobs.remove(job)
                     app.jobThreads[job] = nil
                     events[slug]?.removeAll { $0.jobId == job }
@@ -754,6 +760,7 @@ final class BuildComputer {
             // Still working: show every step it took while the phone wasn't listening.
             if !["done", "failed", "stopped"].contains(status) {
                 guard runningJob[slug] == job else { continue }
+                if let title = r["title"] as? String { jobTitles[job] = title }
                 if let steps = ChatStep.list(r["steps"]) { replaceLiveSteps(slug: slug, job: job, steps: steps) }
                 // A question asked while the app was closed gets its Approve card back.
                 if case .waiting(let rid, let hash, let action, _) = CheckIn.read(r),
@@ -910,6 +917,11 @@ final class BuildComputer {
             // It was waiting behind another change; the clock starts now.
             jobStarted[jobId] = Date()
             return
+        case "titled":
+            guard !endedJobs.contains(jobId), let title = obj["title"] as? String, !title.isEmpty else { return }
+            jobTitles[jobId] = title
+            app.spent(obj["costUsd"] as? Double ?? 0)
+            return
         case "phone_request":
             guard let r = PhoneRequest(obj) else { return }
             ev.text = r.tool == "canvas_file_get" ? "Reading a Canvas file" : r.tool == "canvas_file_put" ? "Adding a file to the Canvas"
@@ -926,6 +938,7 @@ final class BuildComputer {
             // The live lines were only for the working card; a finished job's lines go, so the list never grows without end.
             events[slug]?.removeAll { $0.jobId == jobId }
             jobStarted[jobId] = nil
+            jobTitles[jobId] = nil
             return
         default:
             // The Lock Screen gets a short line, never a whole thought.
@@ -942,6 +955,7 @@ final class BuildComputer {
     private func worked(_ ev: inout WorkerEvent, _ obj: [String: Any]) {
         ev.steps = ChatStep.list(obj["steps"])
         ev.files = ChatFile.list(obj["files"])
+        ev.title = (obj["title"] as? String) ?? jobTitles[ev.jobId]
         ev.workedMs = (obj["workedMs"] as? Int) ?? jobStarted[ev.jobId].map { Int(Date().timeIntervalSince($0) * 1000) }
     }
 

@@ -82,6 +82,7 @@ final class ScreenshotTests: XCTestCase {
         ("84-canvas-empty", ["-screen", "canvas-empty"]),
         ("85-canvas-write", ["-screen", "canvas-write"]),
         ("86-canvas-large-text", ["-screen", "workspace-canvas-board", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]),
+        ("87-chat-ready", ["-screen", "workspace-ready"]),
         ("73-chat-large-text", ["-screen", "workspace", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]),
     ]
 

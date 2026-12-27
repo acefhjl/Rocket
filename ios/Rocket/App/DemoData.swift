@@ -89,9 +89,10 @@ extension AppModel {
                         text: "Got it. I've looked around and written a plan in five pieces, starting with the scoreboard."),
         ]
         // Home and the chat show Club Scores building, with its live lines (the screens' building state).
-        if ["home", "workspace", "workspace-model-menu"].contains(LaunchOptions.screen ?? "") {
+        if ["home", "apps", "workspace", "workspace-model-menu"].contains(LaunchOptions.screen ?? "") {
             buildComputer.runningJob["club-scores"] = "demo-job"
             buildComputer.buildJobs.insert("demo-job")
+            buildComputer.jobTitles["demo-job"] = "Add player stats pages"
             buildComputer.events["club-scores"] = [
                 "Read the saved matches", "Worked out goals and assists", "Writing src/PlayerPage.tsx",
             ].map { WorkerEvent(type: "text", text: $0, jobId: "demo-job") }
@@ -104,7 +105,7 @@ extension AppModel {
                 ChatMessage(threadId: "club-scores", parentId: nil, role: .owner, provenance: .owner, text: "Build the player stats next."),
                 ChatMessage(threadId: "club-scores", parentId: nil, role: .assistant, provenance: .agent,
                             text: "Each player now has a page with goals, assists and matches played, worked out from your saved matches.\n\nSaved as a checkpoint (4be1c0a).",
-                            commitSha: "4be1c0a9d2ffffff"),
+                            commitSha: "4be1c0a9d2ffffff", workedMs: 411_000, title: "Add player stats pages"),
             ]
         }
         if LaunchOptions.screen == "workspace-steer" {

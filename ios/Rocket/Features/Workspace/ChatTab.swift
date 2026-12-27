@@ -421,8 +421,8 @@ struct MessageRow: View {
         return VStack(alignment: .leading, spacing: 6) {
             if failed || plan || finished || opens || (message.workedMs ?? 0) >= 1000 {
                 Button { withAnimation(.smooth(duration: 0.25)) { showSteps.toggle() } } label: {
-                    StatusLine(ic: plan || finished ? "plan" : "chat", title: finished ? "Every step" : plan ? "Plan" : worked,
-                               word: failed ? "Didn’t work" : plan ? "Ready" : "Done", pulse: failed ? .failed : .done, open: opens ? showSteps : nil)
+                    StatusLine(ic: plan || finished ? "plan" : "chat", title: finished ? "Every step" : plan ? "Plan" : message.title ?? worked,
+                               word: failed ? "Didn’t work" : plan ? "Ready" : message.title == nil || finished ? "Done" : WorkTitle.done(ms: message.workedMs), pulse: failed ? .failed : .done, open: opens ? showSteps : nil)
                         .frame(minHeight: 28).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).allowsHitTesting(opens)
@@ -616,7 +616,7 @@ struct WorkingCard: View {
             Button { withAnimation(.smooth(duration: 0.25)) { folded.toggle() } } label: {
                 TimelineView(.periodic(from: .now, by: 1)) { ctx in
                     let secs = job.flatMap { bc.jobStarted[$0] }.map { " " + StepLines.duration(Int(max(0, ctx.date.timeIntervalSince($0)))) } ?? ""
-                    StatusLine(ic: "chat", title: title, word: asks.isEmpty ? model.state(of: slug).word + secs : "Needs you",
+                    StatusLine(ic: "chat", title: model.workTitle(slug) ?? "Your request", word: asks.isEmpty ? model.state(of: slug).word + secs : "Needs you",
                                pulse: asks.isEmpty ? .busy : .need, open: items.isEmpty ? nil : !folded)
                 }
                 .frame(minHeight: 28).contentShape(Rectangle())
@@ -634,12 +634,6 @@ struct WorkingCard: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    /// The step being built, or simply this request.
-    private var title: String {
-        guard model.buildComputer.isBuilding(slug) else { return "Your request" }
-        return model.roadmap(for: slug).milestones.first { $0.status == .inProgress }?.title ?? "Your app"
     }
 
     /// The live lines as steps: thoughts, tool steps, notes, and a build's "Step 2: …" lines.

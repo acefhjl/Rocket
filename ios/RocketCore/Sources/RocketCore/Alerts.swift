@@ -79,6 +79,8 @@ public struct LiveRun: Equatable, Sendable {
     public var startedAt: Date?
     /// It builds by its nature (a milestone, publishing), so it shows "Building" from the start.
     public var building: Bool
+    /// What it's working on, in a few words, once the AI has said so.
+    public var title: String? = nil
 
     /// Only runs that show in a project's chat: not page watching ("_…"), a skill draft (its own screen waits for it)
     /// or the daily helpers (quiet by design).
@@ -89,7 +91,7 @@ public struct LiveRun: Equatable, Sendable {
             guard kind != "skill_draft", kind != "helpers" else { return nil }
             return LiveRun(id: id, slug: slug, threadId: j["threadId"] as? String,
                            startedAt: (j["startedAt"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue / 1000) },
-                           building: ["publish", "retest", "next_step", "build_all"].contains(kind))
+                           building: ["publish", "retest", "next_step", "build_all"].contains(kind), title: j["title"] as? String)
         }
     }
 }

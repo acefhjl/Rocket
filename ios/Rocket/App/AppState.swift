@@ -6,6 +6,8 @@ extension AppModel {
     struct AppState: Equatable {
         var word: String
         var pulse: Pulse? = nil
+        /// Nothing is going on, so its word can be left out where there's something better to say.
+        var quiet = false
     }
 
     /// Questions the AI is waiting on (Ask First, deleting data, paying).
@@ -21,7 +23,15 @@ extension AppModel {
         }
         if limitPaused[slug] != nil { return AppState(word: "Paused", pulse: .need) }
         if published[slug] != nil { return AppState(word: "On the web") }
-        return AppState(word: "Up to date")
+        return AppState(word: "Up to date", quiet: true)
+    }
+
+    /// What this app is being worked on for right now, or what the open chat's newest reply was about.
+    func workTitle(_ slug: String) -> String? {
+        let bc = buildComputer, job = bc.runningJob[slug]
+        // A plan step is called what it's called in the plan.
+        let step = job.map { bc.buildJobs.contains($0) } == true ? roadmap(for: slug).milestones.first { $0.status == .inProgress }?.title : nil
+        return WorkTitle.current(running: job != nil, live: job.flatMap { bc.jobTitles[$0] } ?? step, chat: threads[chatKey(slug)] ?? [])
     }
 
     /// Fuel is nearly gone (the gauge at the top turns amber).
