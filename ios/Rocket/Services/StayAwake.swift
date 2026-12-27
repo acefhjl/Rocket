@@ -28,6 +28,7 @@ final class StayAwake {
 
     private var away = false
     private var player: AVAudioPlayer?
+    var playing: Bool { player?.isPlaying == true }
     private var rest = UIBackgroundTaskIdentifier.invalid
     private var rounds: Task<Void, Never>?
 

@@ -421,15 +421,13 @@ private struct CanvasCard: View {
                 .frame(width: Self.size.width, height: item.map { $0.section == .screen } ?? true ? Self.size.height : Self.size.width)
                 .clipShape(shape).overlay(shape.strokeBorder(Color.ink.opacity(0.18), lineWidth: 0.5))
                 .canvasPlace(place, stage)
-                Text(item?.name ?? thing.title).tkFont(13.5).foregroundStyle(Color.soft).lineLimit(1).frame(width: Self.size.width + 8)
+                Text(item?.name ?? thing.title).tkFont(13.5).foregroundStyle(Color.soft).lineLimit(1).minimumScaleFactor(0.85).frame(width: Self.size.width + 10)
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(Press(scale: 0.97))
         .disabled(item == nil)
-        .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(item?.name ?? thing.title), on the Canvas")
-        .accessibilityAddTraits(.isButton)
         .accessibilityIdentifier("canvasCard")
     }
 }

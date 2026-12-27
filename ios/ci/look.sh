@@ -1,7 +1,8 @@
 #!/bin/bash
 # Pictures of the app on a simulator, straight from the demo data: look.sh <Rocket.app> <folder> [screen names, or "all"]
 # The names are the ones in RocketUITests/ScreenshotTests.swift ("06-workspace-chat"). "dark" or "light" keeps to that one;
-# "launch" adds the launch, moment by moment. With PART=0, 1 or 2 it takes only that third of the screens.
+# "launch" adds the launch, moment by moment, and "awake" checks that Rocket goes on running after you leave it while the
+# AI works (and that iOS puts it to sleep otherwise). With PART=0, 1 or 2 it takes only that third of the screens.
 set -euo pipefail
 app=$1 out=$2 want=${3:-all}
 mkdir -p "$out"
@@ -40,6 +41,19 @@ while read -r name args <&3; do
   # shellcheck disable=SC2086
   shoot "$name" "$([[ $name == *preview* ]] && echo 15 || echo 3)" $args # a web page takes a while to come up
 done 3< /tmp/screens.txt
+beats() { # screen: how often Rocket still ran in the last 40 seconds, 100 seconds after something else came to the front
+  local file
+  xcrun simctl launch --terminate-running-process "$phone" com.rocket.app -demo -appearance dark -heartbeat -screen "$1" >/dev/null
+  sleep 6
+  file=$(xcrun simctl get_app_container "$phone" com.rocket.app data)/Library/Caches/heartbeat
+  xcrun simctl launch "$phone" com.apple.Preferences >/dev/null
+  sleep 100
+  awk -v from="$(($(date +%s) - 40))" '$1 > from { n++; if ($2 == "sound") s++ } END { print n + 0, s + 0 }' "$file"
+}
+if [[ " $want " == *" awake "* && "${PART:-0}" == 0 ]]; then
+  echo "AWAKE without work (beats, with sound): $(beats workspace-unfinished)"
+  echo "AWAKE while the AI works (beats, with sound): $(beats workspace-stay-awake)"
+fi
 if [[ " $want " == *" launch "* && "${PART:-0}" == 0 ]]; then
   for t in 0 0.6 1.2 2.0 2.7 3.4 4.2 4.6 5.4; do shoot "launch-$t" 14 -demo -launch -launch-at "$t"; done
   xcrun simctl terminate "$phone" com.rocket.app || true

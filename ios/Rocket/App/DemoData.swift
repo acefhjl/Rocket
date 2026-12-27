@@ -20,6 +20,18 @@ enum LaunchOptions {
 }
 
 extension AppModel {
+    /// Writes down once a second that Rocket is running: ci/look.sh leaves the app and counts them (is it asleep, or not?).
+    private static func heartbeat() {
+        let file = URL.cachesDirectory.appending(path: "heartbeat")
+        Task {
+            while true {
+                let line = Data("\(Int(Date().timeIntervalSince1970)) \(StayAwake.shared.playing ? "sound" : "quiet")\n".utf8)
+                if let h = try? FileHandle(forWritingTo: file) { _ = try? h.seekToEnd(); try? h.write(contentsOf: line); try? h.close() } else { try? line.write(to: file) }
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+    }
+
     func loadDemo() {
         user = GitHubUser(login: "2c2bhdhw9z-cell", id: 1, name: "Ben", avatarUrl: nil)
         token = GitHubToken(accessToken: "demo", kind: "app")
@@ -142,6 +154,7 @@ extension AppModel {
             }
         }
         if LaunchOptions.screen == "workspace-stay-awake" { StayAwake.shared.working = true }
+        if LaunchOptions.args.contains("-heartbeat") { Self.heartbeat() }
         if LaunchOptions.screen == "workspace-steer" {
             threads["club-scores"]! += [
                 ChatMessage(threadId: "club-scores", parentId: nil, role: .owner, provenance: .owner, text: "Build the scoreboard"),
