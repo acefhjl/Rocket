@@ -10,9 +10,14 @@ public struct ModelProbeResult: Equatable, Sendable {
     public var tools: Bool
     public var vision: Bool
     public var context: Int?
-    public init(id: String, chat: Bool, tools: Bool, vision: Bool, context: Int?) {
-        self.id = id; self.chat = chat; self.tools = tools; self.vision = vision; self.context = context
+    /// Why the chat failed, as the service put it.
+    public var why: String?
+    public init(id: String, chat: Bool, tools: Bool, vision: Bool, context: Int?, why: String? = nil) {
+        self.id = id; self.chat = chat; self.tools = tools; self.vision = vision; self.context = context; self.why = why
     }
+
+    /// Whether the model can use tools; nil when even a plain chat failed, which says nothing about tools.
+    public var toolsWork: Bool? { chat ? tools : nil }
 
     /// A model that fails the tool test can plan but not build.
     public var canBuild: Bool { chat && tools && Compaction.canBuild(context: context) }
@@ -31,24 +36,27 @@ public struct ModelProbeResult: Equatable, Sendable {
 }
 
 public enum ModelProbe {
+    /// The most a test answer may use. Models that think first need room for it; a one-word answer costs the same.
+    static let room = 4096
+
     /// A 1×1 PNG used only to ask whether the model can see a picture.
     public static let tinyPNG = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==")!
 
     public static func chatBody(model: String, wire: AIConnection.Wire) -> [String: Any] {
         if wire == .anthropic {
-            return ["model": model, "max_tokens": 16, "messages": [["role": "user", "content": "Reply with the single word pong."]]]
+            return ["model": model, "max_tokens": room, "messages": [["role": "user", "content": "Reply with the single word pong."]]]
         }
-        return ["model": model, "max_tokens": 16, "messages": [["role": "user", "content": "Reply with the single word pong."]]]
+        return ["model": model, "max_tokens": room, "messages": [["role": "user", "content": "Reply with the single word pong."]]]
     }
 
     /// Tool test: offer one tool and hint the model to call it (OneProvider rewrites forced tool_choice).
     public static func toolsBody(model: String, wire: AIConnection.Wire) -> [String: Any] {
         let tool = ["name": "ping", "description": "Return pong. Call this.", "input_schema": ["type": "object", "properties": [:] as [String: Any], "additionalProperties": false]] as [String: Any]
         if wire == .anthropic {
-            return ["model": model, "max_tokens": 32, "tools": [tool], "messages": [["role": "user", "content": "Call the ping tool now."]]]
+            return ["model": model, "max_tokens": room, "tools": [tool], "messages": [["role": "user", "content": "Call the ping tool now."]]]
         }
         let oai = ["type": "function", "function": ["name": "ping", "description": "Return pong. Call this.", "parameters": ["type": "object", "properties": [:] as [String: Any]]]] as [String: Any]
-        return ["model": model, "max_tokens": 32, "tools": [oai], "messages": [["role": "user", "content": "Call the ping tool now."]]]
+        return ["model": model, "max_tokens": room, "tools": [oai], "messages": [["role": "user", "content": "Call the ping tool now."]]]
     }
 
     public static func visionBody(model: String, wire: AIConnection.Wire) -> [String: Any] {
@@ -58,13 +66,13 @@ public enum ModelProbe {
                 ["type": "image", "source": ["type": "base64", "media_type": "image/png", "data": b64]],
                 ["type": "text", "text": "Reply with the single word pong."],
             ]
-            return ["model": model, "max_tokens": 16, "messages": [["role": "user", "content": content]]]
+            return ["model": model, "max_tokens": room, "messages": [["role": "user", "content": content]]]
         }
         let content: [[String: Any]] = [
             ["type": "text", "text": "Reply with the single word pong."],
             ["type": "image_url", "image_url": ["url": "data:image/png;base64,\(b64)"]],
         ]
-        return ["model": model, "max_tokens": 16, "messages": [["role": "user", "content": content]]]
+        return ["model": model, "max_tokens": room, "messages": [["role": "user", "content": content]]]
     }
 
     public static func sawToolCall(status: Int, body: Data, wire: AIConnection.Wire) -> Bool {
@@ -86,6 +94,13 @@ public enum ModelProbe {
         guard (200..<300).contains(status) else { return false }
         let t = String(data: body, encoding: .utf8) ?? ""
         return !t.isEmpty
+    }
+
+    /// "error 400: what it said", or just the number when the answer isn't readable.
+    static func reason(status: Int, body: Data) -> String {
+        let o = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
+        let said = ((o?["error"] as? [String: Any])?["message"] as? String) ?? (o?["error"] as? String) ?? (o?["message"] as? String) ?? ""
+        return "error \(status)" + (said.isEmpty ? "" : ": \(said.prefix(160))")
     }
 
     public static func context(from catalog: ProviderModel?) -> Int? { catalog?.contextLength }
@@ -118,14 +133,16 @@ public enum ModelProbe {
             toolR = try await transport.send(request(conn, key: key, body: toolsBody(model: model.id, wire: conn.wire)))
             visR = try await transport.send(request(conn, key: key, body: visionBody(model: model.id, wire: conn.wire)))
         } catch {
-            return ModelProbeResult(id: model.id, chat: false, tools: false, vision: false, context: model.contextLength)
+            return ModelProbeResult(id: model.id, chat: false, tools: false, vision: false, context: model.contextLength, why: "no answer from the service")
         }
+        let chat = sawChat(status: chatR.status, body: chatR.body)
         return ModelProbeResult(
             id: model.id,
-            chat: sawChat(status: chatR.status, body: chatR.body),
+            chat: chat,
             tools: sawToolCall(status: toolR.status, body: toolR.body, wire: conn.wire),
             vision: sawChat(status: visR.status, body: visR.body),
-            context: model.contextLength
+            context: model.contextLength,
+            why: chat ? nil : reason(status: chatR.status, body: chatR.body)
         )
     }
 }

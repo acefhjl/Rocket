@@ -9,7 +9,7 @@ import { quickBuild, history, restoreTo, QUICK_SYSTEM, type QuickBuildInput } fr
 import { writeQuickChecklist, runQuickChecklist, readQuickChecklist } from './features/quickChecklist.js'
 import { runTurn, asData, BASE_RULES, type HarnessEvent, type EventSink, type HMessage, type ModelClient, type ContextSplit, type ImageInput } from './ai/harness.js'
 import { Budget, monthKey, type Price, type Usage } from './ai/spending.js'
-import { aiSdkClient, ONEPROVIDER_ANTHROPIC, type Connection, type Effort, effortFor, classifyProviderError, describeServiceFailure, withIdentity, PLAIN_PROBLEM, isCertificateError, CERTIFICATE_PROBLEM } from './ai/providers.js'
+import { aiSdkClient, ONEPROVIDER_ANTHROPIC, type Connection, type Effort, effortFor, classifyProviderError, describeServiceFailure, keyRefusedAtFly, withIdentity, PLAIN_PROBLEM, isCertificateError, CERTIFICATE_PROBLEM } from './ai/providers.js'
 import { withOwnerLanguage, cleanLanguage } from './ai/language.js'
 import { checkPublicHttps } from './security/urls.js'
 import { WEB_TOOLS, WebAllowList, searchUrl, parseSearch, searchAnswer, pageAnswer, pageText, parseFetched, type FetchedPage } from './features/web.js'
@@ -781,7 +781,7 @@ export function createApp(d: AppDeps): Handlers & { jobs: Map<string, RunningJob
         const status = e?.statusCode ?? e?.status
         const problem = status ? classifyProviderError(status, e?.data ?? e?.responseBody, e?.responseHeaders) : 'other'
         const service = describeServiceFailure(e, b?.model?.id)
-        const said = job.stop ? 'Stopped.' : service ? service : isCertificateError(e) ? CERTIFICATE_PROBLEM : problem === 'other' && e?.message && !/stopped by owner/.test(e.message) ? `That didn't work: ${String(e.message).slice(0, 200)}` : PLAIN_PROBLEM[problem]
+        const said = job.stop ? 'Stopped.' : service ? service : isCertificateError(e) ? CERTIFICATE_PROBLEM : problem === 'other' && e?.message && !/stopped by owner/.test(e.message) ? `That didn't work: ${String(e.message).slice(0, 200)}` : problem === 'key_invalid' && d.gatewayRoot ? keyRefusedAtFly(e) : PLAIN_PROBLEM[problem]
         // A model on another provider (connected through Fly.io): its name, not OneProvider's.
         const provider = b?.connection?.preset && b.connection.preset !== 'oneprovider' ? (b.connection.name ?? 'The AI provider') : undefined
         const message = provider ? said.replace(/OneProvider's cabinet/g, `${provider}'s dashboard`).replace(/OneProvider/g, provider) : said

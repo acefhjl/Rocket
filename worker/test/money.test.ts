@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { compactionPoint, canBuild, splitForCompaction } from '../src/ai/compaction.js'
 import { cost, reservation, capState, Budget, monthKey } from '../src/ai/spending.js'
 import { viteIsSafe, shouldPause } from '../src/previews.js'
-import { classifyProviderError } from '../src/ai/providers.js'
+import { classifyProviderError, keyRefusedAtFly } from '../src/ai/providers.js'
 import { WriteQueue } from '../src/store/writeQueue.js'
 
 describe('compaction point (rule 46) matches the phone', () => {
@@ -84,6 +84,13 @@ describe('OneProvider errors (rule 56)', () => {
     expect(classifyProviderError(429, { error: { type: 'rate_limit_error' } })).toBe('rate_limited')
     expect(classifyProviderError(429, {}, { 'X-Should-Retry': 'false' })).toBe('balance_empty')
     expect(classifyProviderError(403, { error: { message: 'API key expired' } })).toBe('key_expired')
+  })
+
+  it("says where the key is kept when the Fly.io computer's copy is refused", () => {
+    const m = keyRefusedAtFly({ statusCode: 401, data: { error: { message: 'Invalid API key' } } })
+    expect(m).toContain('“Invalid API key”')
+    expect(m).toContain('fly.io')
+    expect(keyRefusedAtFly({ statusCode: 401, data: { error: {} } })).toContain('refused the key. Rocket')
   })
 })
 

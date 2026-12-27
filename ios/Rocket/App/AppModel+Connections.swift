@@ -22,7 +22,7 @@ extension AppModel {
             if let first = models.first {
                 let listed = ProviderModel(id: first)
                 let probe = await ModelProbe.run(connection: c, key: k, model: listed, transport: URLSessionTransport())
-                await updateSettings("rocket: model test") { $0.markPlanOnly(first, toolsWork: probe.tools) }
+                if let works = probe.toolsWork { await updateSettings("rocket: model test") { $0.markPlanOnly(first, toolsWork: works) } }
             }
             guard let e2bKey = Keychain.get(.e2bKeysProjectKey) else { throw FriendlyError("Add your E2B key in Settings first.") }
             let e2b = E2BAPI(apiKey: e2bKey)
