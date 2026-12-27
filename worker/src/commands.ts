@@ -16,28 +16,41 @@ export interface RunOptions {
   signal?: AbortSignal
   /** True while a message from the owner waits to be read. */
   waiting?: () => boolean
+  /** Start it and answer right away: the AI does something else, and is told when it ends. */
+  background?: boolean
+  /** What it does, in the owner's words ("Testing the reader on an iPhone"). */
+  about?: string
+  /** The AI is told when a command that was handed back ends (a chat; not a sub-agent or a check of a plan's step). */
+  tells?: boolean
 }
 
-interface Running { child: ChildProcess; pid: number; log?: fs.WriteStream }
+interface Running { child: ChildProcess; pid: number; log?: fs.WriteStream; file?: string; about: string; started: number; /** The end of what it printed. */ tail: string; quietSince: number; background?: boolean; tells?: boolean }
+
+/** One that's still going, for the AI and for the line the owner sees. */
+export interface Going { pid: number; about: string; ms: number; background: boolean }
 
 const KEEP = 40_000
 const SHOW = 20_000
+/** Of a command that ended (or is still going) while the AI did something else. */
+const TOLD = 6000
 const MAX_MINUTES = 60
 
 export class Commands {
   /** Handed back and still going, by the job that started them. */
   private left = new Map<string, Set<Running>>()
+  /** What ended since the AI last looked, by job. */
+  private ended = new Map<string, string[]>()
   private n = 0
-  private readonly o: { logDir: string; tickMs: number; quietMs: number; lookMs: number; graceMs: number }
+  private readonly o: { logDir: string; tickMs: number; quietMs: number; lookMs: number; graceMs: number; startMs: number }
 
   constructor(o: Partial<Commands['o']> = {}) {
-    this.o = { logDir: path.join(os.tmpdir(), 'rocket-commands'), tickMs: 1000, quietMs: 3 * 60_000, lookMs: 5 * 60_000, graceMs: 5000, ...o }
+    this.o = { logDir: path.join(os.tmpdir(), 'rocket-commands'), tickMs: 1000, quietMs: 3 * 60_000, lookMs: 5 * 60_000, graceMs: 5000, startMs: 3000, ...o }
   }
 
   run(job: string, cmd: string, cwd: string, o: RunOptions = {}): Promise<string> {
     const child = spawnBash(cmd, cwd)
-    const r: Running = { child, pid: child.pid ?? 0 }
     const started = Date.now()
+    const r: Running = { child, pid: child.pid ?? 0, about: o.about?.trim() || shortCommand(cmd), started, tail: '', quietSince: started, background: o.background, tells: o.tells || o.background }
     const asked = Number(o.minutes)
     const lookMs = Number.isFinite(asked) && asked > 0 ? Math.min(asked, MAX_MINUTES) * 60_000 : this.o.lookMs
     let out = ''
@@ -53,7 +66,7 @@ export class Commands {
         resolve(text)
       }
       const keep = (b: Buffer) => {
-        if (r.log) { r.log.write(b); return }
+        if (r.file) { r.log?.write(b); r.tail = (r.tail + b.toString()).slice(-TOLD); r.quietSince = Date.now(); return }
         if (answered) return
         out += b.toString()
         if (out.length > KEEP * 1.5) out = out.slice(-KEEP)
@@ -64,8 +77,9 @@ export class Commands {
       child.stdout?.on('data', keep)
       child.stderr?.on('data', keep)
 
-      const handBack = (why: string) => {
-        const file = path.join(this.o.logDir, `${job.replace(/[^A-Za-z0-9-]/g, '').slice(0, 12)}-${++this.n}.log`)
+      const toFile = () => {
+        const file = r.file = path.join(this.o.logDir, `${job.replace(/[^A-Za-z0-9-]/g, '').slice(0, 12)}-${++this.n}.log`)
+        r.tail = out.slice(-TOLD)
         try {
           fs.mkdirSync(this.o.logDir, { recursive: true })
           fs.writeFileSync(file, out)
@@ -73,6 +87,14 @@ export class Commands {
           r.log.on('error', () => { /* a full disk: the command itself goes on */ })
         } catch { /* the same */ }
         this.track(job, r)
+        return file
+      }
+
+      const handBack = (why: string) => {
+        const file = toFile()
+        if (r.tells) return answer(`still running after ${ago(Date.now() - started)}\n${out.slice(-SHOW)}\n[${why} It carries on by itself, and everything it prints goes to ${file}. ` +
+          `Work out whether it's getting anywhere (that file, ps, the files it makes). If it is, do another open part of the work meanwhile: you're told when it ends. With nothing else to do, use wait.\n` +
+          `If it isn't, stop it with: kill -- -${r.pid}\nthen find out why before you start it again. It ends with your reply.]`)
         answer(`still running after ${ago(Date.now() - started)}\n${out.slice(-SHOW)}\n[${why} It carries on by itself, and everything it prints goes to ${file}. ` +
           `Work out whether it's getting anywhere (that file, ps, the files it makes). If it is, do something useful meanwhile or wait for it with: tail --pid=${r.pid} -n 5 -f ${file}\n` +
           `If it isn't, stop it with: kill -- -${r.pid}\nthen find out why before you start it again. It ends with your reply.]`)
@@ -80,6 +102,11 @@ export class Commands {
 
       const ticker = setInterval(() => {
         const now = Date.now()
+        // A mistake shows at once; everything else goes on by itself while the AI does something else.
+        if (o.background && now - started >= this.o.startMs) {
+          const file = toFile()
+          return answer(`started in the background (pid ${r.pid})\n${out.slice(-TOLD)}\n[Everything it prints goes to ${file}. Go on with other open parts of the work now: you're told when it ends. With nothing else left to do, use wait. Stop it with: kill -- -${r.pid}]`)
+        }
         if (o.signal?.aborted) { killGroup(r); return answer(`exit 137\n${out.slice(-SHOW)}\n[stopped by the owner]`) }
         if (now - started >= this.o.graceMs && o.waiting?.()) return handBack('The owner has sent a message, so this came back early: read it below and answer it first.')
         if (now - quietSince >= this.o.quietMs) {
@@ -93,13 +120,72 @@ export class Commands {
       }, this.o.tickMs)
 
       child.on('error', (e) => answer(`exit 127\n${e.message}`))
-      child.on('close', (code) => { this.untrack(job, r); r.log?.end(); answer(`exit ${code ?? 1}\n${out.slice(-SHOW)}`) })
+      const over = (code: number | null) => {
+        if (!answered || !r.tells || !this.left.get(job)?.has(r)) return
+        this.ended.set(job, [...(this.ended.get(job) ?? []), `"${r.about}" ended after ${ago(Date.now() - started)}: exit ${code ?? 1}\n${r.tail}${r.file ? `\n(everything it printed: ${r.file})` : ''}`])
+      }
+      child.on('close', (code) => { over(code); this.untrack(job, r); r.log?.end(); answer(`exit ${code ?? 1}\n${out.slice(-SHOW)}`) })
       // Something it started (a server) still holds its output open: that isn't a reason to wait.
       child.on('exit', (code) => setTimeout(() => {
-        if (answered) return
+        if (answered) {
+          // It ended by itself, but what it started goes on: said now, and not again when that ends too.
+          if (r.tells) { over(code); r.tells = false; r.background = false }
+          return
+        }
+        r.tells = false
+        r.background = false
         this.track(job, r)
         answer(`exit ${code ?? 1}\n${out.slice(-SHOW)}\n[something it started is still running; it ends with your reply, or stop it with: kill -- -${r.pid}]`)
       }, Math.min(1500, this.o.tickMs * 2)))
+    })
+  }
+
+  /** What ended since this was last asked, for the AI to read. */
+  news(job: string): string[] {
+    const n = this.ended.get(job) ?? []
+    this.ended.delete(job)
+    return n
+  }
+
+  /** What's still going and will be told about when it ends. */
+  going(job: string): Going[] {
+    return [...(this.left.get(job) ?? [])].filter((r) => r.tells).map((r) => ({ pid: r.pid, about: r.about, ms: Date.now() - r.started, background: !!r.background }))
+  }
+
+  /** Nothing else to do: until one of them ends, the owner writes, or the time is up. */
+  wait(job: string, o: { minutes?: number; signal?: AbortSignal; waiting?: () => boolean } = {}): Promise<string> {
+    const started = Date.now()
+    const asked = Number(o.minutes)
+    const most = Math.min(Number.isFinite(asked) && asked > 0 ? asked : 30, MAX_MINUTES) * 60_000
+    const still = () => [...(this.left.get(job) ?? [])].filter((r) => r.tells).map((r) => `"${r.about}", for ${ago(Date.now() - r.started)} (pid ${r.pid}${r.file ? `, ${r.file}` : ''}). Last lines:\n${r.tail.slice(-1500) || '(nothing printed)'}`).join('\n\n')
+    // Silent and doing nothing for long: worth a look before the time is up.
+    const cpu = new Map<Running, { at: number; used: number }>()
+    const stuck = () => [...(this.left.get(job) ?? [])].find((r) => {
+      if (!r.tells) return false
+      const c = cpu.get(r)
+      if (c && Math.max(c.at, r.quietSince) + this.o.quietMs * 3 > Date.now()) return false
+      const used = groupCpu(r.pid)
+      const idle = !!c && r.quietSince < c.at && used - c.used < ((Date.now() - c.at) / 1000) * 0.05
+      cpu.set(r, { at: Date.now(), used })
+      return idle
+    })
+    return new Promise((resolve) => {
+      const look = () => {
+        const news = this.news(job)
+        const answer = news.length ? `${news.join('\n\n')}${this.going(job).length ? `\n\nStill running: ${still()}` : ''}`
+          : o.signal?.aborted ? 'stopped by the owner'
+          : !this.going(job).length ? 'Nothing is running in the background.'
+          : o.waiting?.() ? `The owner has sent a message, so this came back early: read it below and answer it first.\n\nStill running: ${still()}`
+          : Date.now() - started >= most ? `Nothing ended in ${ago(Date.now() - started)}. Still running: ${still()}`
+          : silent(stuck())
+        if (answer === undefined) return false
+        clearInterval(ticker)
+        resolve(answer)
+        return true
+      }
+      const silent = (r?: Running) => (r ? `"${r.about}" has printed nothing for ${ago(Date.now() - r.quietSince)} and is doing next to nothing: it's waiting for something or stuck. Look at it (that file, ps) and stop it when it isn't getting anywhere.\n\nStill running: ${still()}` : undefined)
+      const ticker = setInterval(look, this.o.tickMs)
+      look()
     })
   }
 
@@ -107,10 +193,17 @@ export class Commands {
   end(job: string) {
     for (const r of this.left.get(job) ?? []) killGroup(r)
     this.left.delete(job)
+    this.ended.delete(job)
   }
 
   private track(job: string, r: Running) { this.left.set(job, (this.left.get(job) ?? new Set()).add(r)) }
   private untrack(job: string, r: Running) { this.left.get(job)?.delete(r) }
+}
+
+/** "cd app && npm test -- --run" → "npm test -- --run" */
+function shortCommand(cmd: string): string {
+  const line = cmd.replace(/^\s*(?:(?:cd|set|export)\s[^;&\n]*(?:&&|;|\n)\s*)+/, '').trim().split('\n')[0]
+  return line.length > 80 ? `${line.slice(0, 80)}…` : line
 }
 
 function killGroup(r: Running) {

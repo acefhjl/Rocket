@@ -209,6 +209,14 @@ export class MilestoneToolbox {
 
   get current(): Roadmap { return applyRoadmapOps(this.base, this.ops, this.now()) }
 
+  /** The changes since the last time, to save now. */
+  take(): RoadmapOp[] {
+    const ops = this.ops
+    this.base = this.current
+    this.ops = []
+    return ops
+  }
+
   run(name: string, input: Record<string, any>): string {
     switch (name) {
       case 'milestone_list': {

@@ -48,18 +48,19 @@ describe('what a run is working on (27 Dec: the top of the chat and the line ove
     t.close()
   })
 
-  it('a message sent while it works can change the title; the late answer to the first one is dropped', async () => {
-    let go = () => {}, first = () => {}
-    const wait = new Promise<void>((r) => { go = r }), late = new Promise<void>((r) => { first = r })
+  it('a message sent while it works never renames it (27 Dec: "so what’s left?" called a whole app "Explain slow roadmap progress")', async () => {
+    let go = () => {}, asked = 0
+    const wait = new Promise<void>((r) => { go = r })
     const slow = () => { const m = scripted([]); return { ...m, step: async (i: any) => { await wait; return m.step(i) } } }
-    const t = await startApp({ titles: true, model: titler(async (text, n) => { if (n === 1) { await late; return 'Fix movement in Yellow' } return /green/.test(text) ? 'Make the buttons green' : 'Wrong' }, slow) })
+    const t = await startApp({ titles: true, model: titler(() => { asked++; return 'Fix movement in Yellow' }, slow) })
     const q = await t.call('POST', '/quick-build', { slug: 'demo', threadId: 'demo', message: YELLOW, ...money })
-    await t.call('POST', `/jobs/${q.body.jobId}/steer`, { text: 'forget that, make the buttons green' })
-    await expect.poll(() => t.events.filter((e) => e.type === 'titled').map((e) => e.title)).toEqual(['Make the buttons green'])
-    first()
+    await expect.poll(() => t.events.filter((e) => e.type === 'titled').length).toBe(1)
+    await t.call('POST', `/jobs/${q.body.jobId}/steer`, { text: 'So what’s left after that?' })
     await new Promise((r) => setTimeout(r, 30))
     go()
-    expect((await t.waitFor(q.body.jobId)).title).toBe('Make the buttons green')
+    expect((await t.waitFor(q.body.jobId)).title).toBe('Fix movement in Yellow')
+    expect(asked).toBe(1)
+    expect(t.events.filter((e) => e.type === 'titled')).toHaveLength(1)
     t.close()
   })
 

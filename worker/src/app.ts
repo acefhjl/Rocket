@@ -13,7 +13,8 @@ import { aiSdkClient, ONEPROVIDER_ANTHROPIC, type Connection, type Effort, effor
 import { withOwnerLanguage, cleanLanguage } from './ai/language.js'
 import { checkPublicHttps } from './security/urls.js'
 import { WEB_TOOLS, WebAllowList, searchUrl, parseSearch, searchAnswer, pageAnswer, pageText, parseFetched, type FetchedPage } from './features/web.js'
-import { SEND_FILE_TOOL } from './ai/tools.js'
+import { PROGRESS_TOOL, SEND_FILE_TOOL } from './ai/tools.js'
+import { isQuiet, progressLine, progressNudge, readProgress, stillGoing, type NowStep, type Progress } from './features/progress.js'
 import { FileTools, toolsFor, MILESTONE_TOOLS, type ToolSpec } from './ai/tools.js'
 import { actionHash, checkApproval, type ApprovalRequest } from './auth.js'
 import type { Handlers } from './server.js'
@@ -161,6 +162,8 @@ export interface AppDeps {
   titles?: boolean
   /** Tests: false when their scripted models shouldn't be asked whether the work is finished. */
   finishCheck?: boolean
+  /** How long a change to the Plan tab waits for more before it's saved (tests make it short). */
+  planSaveMs?: number
   /** This computer's public address: where the page that turns on alerts is (a Sprite). */
   publicUrl?: string
   /** How long the phone gets to say it showed how a run ended, before an alert goes to the Lock Screen. */
@@ -200,14 +203,16 @@ export interface AppDeps {
 /** What a job is waiting on (the phone's background check-in reads it to post "needs you"). */
 interface Waiting { requestId: string; actionHash: string; expiresAt: number; action: string; deletesData: boolean }
 /** One line of a reply's "Worked for" list: the model's thinking, a tool step, or a short note it wrote between steps. */
-export type JobStep = { kind: 'thought'; text: string } | { kind: 'tool'; name: string; ok: boolean; target?: string; input?: string; output?: string } | { kind: 'note'; text: string }
+export type JobStep = { kind: 'thought'; text: string } | { kind: 'tool'; name: string; ok: boolean; /** What it was for, in the owner's words. */ about?: string; target?: string; input?: string; output?: string } | { kind: 'note'; text: string }
 /** A file the AI sent the owner in the chat (kept on this computer under files/<id>/<name>). */
 export interface SentFile { id: string; name: string; size: number }
-interface RunningJob { /** What it's working on, in a few words. */ title?: string; files?: SentFile[]; id: string; slug: string; kind: string; status: string; result?: string; waiting?: Waiting; contextTokens?: number; inbox?: Note[]; /** Messages it took but ended without reading (their ids): the phone sends them again. */ unread?: string[]; threadId?: string; text?: string; commitSha?: string; costUsd?: number; error?: string; stop?: boolean; steps?: JobStep[]; startedAt?: number; stepChars?: number; workedMs?: number; split?: ContextSplit; /** What the chat's model reads, when known. */ window?: number; /** What the check said when the AI stopped (see finish.ts). */ checked?: Finish; ending?: Ending; /** What's still open, or what the AI needs. */ left?: string; endedAt?: number; message?: string }
+interface RunningJob { /** What it's working on, in a few words. */ title?: string; files?: SentFile[]; id: string; slug: string; kind: string; status: string; result?: string; waiting?: Waiting; contextTokens?: number; inbox?: Note[]; /** Messages it took but ended without reading (their ids): the phone sends them again. */ unread?: string[]; threadId?: string; text?: string; commitSha?: string; costUsd?: number; error?: string; stop?: boolean; steps?: JobStep[]; startedAt?: number; /** The step it's on. */ now?: NowStep; /** What the AI says it's doing, and the parts of what was asked. */ progress?: Progress; /** Steps since it last said so. */ quiet?: number; workedMs?: number; split?: ContextSplit; /** What the chat's model reads, when known. */ window?: number; /** What the check said when the AI stopped (see finish.ts). */ checked?: Finish; ending?: Ending; /** What's still open, or what the AI needs. */ left?: string; endedAt?: number; message?: string }
 
-const MAX_STEPS = 400
-/** Thinking kept per reply in rocket-data (the live list on the phone shows all of it). */
-const MAX_STEP_CHARS = 200_000
+/** Only a guard: a run of 5½ hours has about 300. */
+const MAX_STEPS = 5000
+/** What commands said, and the AI's own words, kept per reply. Over that the oldest get shorter; no step ever goes. */
+const MAX_DETAIL_CHARS = 160_000
+const MAX_WORD_CHARS = 120_000
 
 /** What a reader sees of it: some thinking is only an empty comment (<!-- -->) or invisible characters, which showed as an empty box (26 Dec). */
 const seen = (text: string) => {
@@ -215,24 +220,44 @@ const seen = (text: string) => {
   return /[^\s\p{Cf}\p{Cc}*_#>~`-]/u.test(t) ? t : ''
 }
 
-/** Adds a harness event to the job's step list (kept small: it is saved with the reply). */
+/**
+ * Adds a harness event to the job's step list, which is saved with the reply. When it gets long, the oldest commands lose
+ * their output and the oldest thoughts their end. It was the other way round: after 200,000 characters every newer step
+ * came without its details and the AI's words not at all, so the phone showed them, then dimmed them or took them away
+ * again as soon as it had read the list back from here (27 Dec).
+ */
 export function recordStep(job: RunningJob, e: HarnessEvent) {
   const steps = (job.steps ??= [])
   const last = steps[steps.length - 1]
-  const room = () => Math.max(0, MAX_STEP_CHARS - (job.stepChars ?? 0))
-  const add = (s: JobStep, chars = 0) => { if (steps.length < MAX_STEPS) { steps.push(s); job.stepChars = (job.stepChars ?? 0) + chars } }
   if (e.type === 'thinking') {
-    const text = seen(tidyThinking(e.text)).slice(0, Math.min(8000, room()))
-    if (text) add({ kind: 'thought', text }, text.length)
+    const text = seen(tidyThinking(e.text)).slice(0, 8000)
+    if (text) steps.push({ kind: 'thought', text })
   } else if (e.type === 'tool') {
-    // The command and its output go with the step while there's room (tap a step in the chat to open it).
-    const input = e.input && room() > 0 ? e.input.slice(0, Math.min(4000, room())) : undefined
-    const output = e.output && room() - (input?.length ?? 0) > 0 ? e.output.slice(-Math.min(4000, room() - (input?.length ?? 0))) : undefined
-    add({ kind: 'tool', name: e.name, ok: e.ok, ...(e.target ? { target: e.target.slice(0, 200) } : {}), ...(input ? { input } : {}), ...(output ? { output } : {}) },
-      (input?.length ?? 0) + (output?.length ?? 0))
+    // The command and its output go with the step (tap a step in the chat to open it).
+    const input = e.input?.slice(0, 4000), output = e.output?.slice(-4000)
+    steps.push({ kind: 'tool', name: e.name, ok: e.ok, ...(e.about ? { about: e.about } : {}), ...(e.target ? { target: e.target.slice(0, 200) } : {}), ...(input ? { input } : {}), ...(output ? { output } : {}) })
   } else if (e.type === 'text' && !e.final) {
-    const text = seen(e.text).slice(0, Math.min(1000, room()))
-    if (text && !(last?.kind === 'note' && last.text === text)) add({ kind: 'note', text }, text.length)
+    const text = seen(e.text).slice(0, 4000)
+    if (text && !(last?.kind === 'note' && last.text === text)) steps.push({ kind: 'note', text })
+  }
+  if (steps.length > MAX_STEPS) steps.splice(0, steps.length - MAX_STEPS)
+  shorten(steps)
+}
+
+function shorten(steps: JobStep[]) {
+  let details = 0, words = 0
+  // From the newest back: those stay whole while there's room.
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const s = steps[i]
+    if (s.kind === 'tool') {
+      details += (s.input?.length ?? 0) + (s.output?.length ?? 0)
+      if (details <= MAX_DETAIL_CHARS) continue
+      if (s.input && s.input.length > 201) s.input = `${s.input.slice(0, 200)}…`
+      if (s.output && s.output.length > 151) s.output = `…${s.output.slice(-150)}`
+    } else {
+      words += s.text.length
+      if (words > MAX_WORD_CHARS && s.text.length > 301) s.text = `${s.text.slice(0, 300)}…`
+    }
   }
 }
 
@@ -244,6 +269,7 @@ const workedOf = (job: RunningJob, at: number) => ({
   ...(job.startedAt ? { workedMs: Math.max(0, at - job.startedAt) } : {}),
   ...(job.ending ? { ending: job.ending } : {}),
   ...(job.left ? { left: job.left } : {}),
+  ...(job.progress?.parts.length ? { parts: job.progress.parts } : {}),
 })
 
 /** Runs the owner is waiting for: the only ones that send an alert (not page watching, skill drafts or the quiet helpers). */
@@ -493,7 +519,7 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
     })
     const skills = await skillsFor(slug)
     const ints = enabledFor(await integrationsOf(), slug)
-    const tools: ToolSpec[] = [...CANVAS_TOOLS, ...(skills.length ? SKILL_TOOLS : []), ...(data ? [SEARCH_MESSAGES_TOOL] : []), ...(job ? [SEND_FILE_TOOL] : [])]
+    const tools: ToolSpec[] = [...CANVAS_TOOLS, ...(skills.length ? SKILL_TOOLS : []), ...(data ? [SEARCH_MESSAGES_TOOL] : []), ...(job ? [SEND_FILE_TOOL, PROGRESS_TOOL] : [])]
     const handlers = new Map<string, (input: Record<string, any>) => Promise<string>>()
     const mustAskSet = new Map<string, (input: Record<string, any>) => boolean>()
     // Each Canvas step names the card it added, changed, opened or removed, so the owner always knows.
@@ -501,6 +527,12 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
     for (const t of CANVAS_TOOLS) handlers.set(t.name, (input) => { canvasTitle = canvas.titleOf(input); return canvas.run(t.name, input) })
     // Files for the owner go right under the reply, with a Download button (19 Dec: an IPA went into the preview,
     // a GitHub artifact link and a path on this computer before it reached the owner).
+    if (job) handlers.set(PROGRESS_TOOL.name, async (input) => {
+      job.progress = readProgress(input, job.progress, now())
+      job.quiet = 0
+      emit?.({ type: 'progress', event: { type: 'progress', now: job.progress.now, parts: job.progress.parts } })
+      return progressLine(job.progress)
+    })
     if (job) handlers.set('send_file', async (input) => {
       const src = localSource(slug, String(input.path ?? ''))
       const st = await fs.stat(src)
@@ -803,21 +835,17 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
   }
 
   // ---- What a run is working on, in a few words: at the top of the chat and over its steps (27 Dec: they never changed) ----
-  const titles = new Map<string, { b: AiRequest; said: NameMessage[]; asked: number; now: Promise<void> }>()
+  const titles = new Map<string, Promise<void>>()
 
-  /** Asks for the run's title while it already works. A message sent along the way (`steer`) can change it. */
-  function titleRun(job: RunningJob, message: string, b?: AiRequest) {
+  /** Asks for the run's title while it already works. Once: what's said along the way never renames the work. */
+  function titleRun(job: RunningJob, message: string, b: AiRequest) {
     if (d.titles === false) return
-    const run = titles.get(job.id) ?? (b ? { b, said: cleanHistory((b as { history?: unknown }).history).flatMap((x): NameMessage[] => (x.role === 'tool' ? [] : [{ role: x.role, text: x.text }])), asked: 0, now: Promise.resolve() } : undefined)
-    if (!run) return
-    titles.set(job.id, run)
-    run.said.push({ role: 'user', text: message })
-    const turn = ++run.asked
-    const current = () => turn === run.asked && titles.has(job.id)
-    run.now = (async () => {
+    const said: NameMessage[] = [...cleanHistory((b as { history?: unknown }).history).flatMap((x): NameMessage[] => (x.role === 'tool' ? [] : [{ role: x.role, text: x.text }])), { role: 'user', text: message }]
+    const current = () => titles.has(job.id)
+    titles.set(job.id, (async () => {
       const app = (await data?.readJson<{ projects?: { slug: string; name: string }[] }>('projects/index.json', {}))?.projects?.find((x) => x.slug === job.slug)?.name
       for (let k = 0; k < 2 && current(); k++) {
-        const r = await askForName(run.b, await budgetFor(run.b), TITLE_SYSTEM, titleText(run.said, app), AbortSignal.timeout(20_000))
+        const r = await askForName(b, await budgetFor(b), TITLE_SYSTEM, titleText(said, app), AbortSignal.timeout(20_000))
         const title = nameFrom(r?.text.trim(), 40)
         if (!title || !current()) continue
         job.title = title
@@ -825,13 +853,13 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
         d.broadcast({ jobId: job.id, slug: job.slug, kind: job.kind, type: 'titled', title, costUsd: r?.usd ?? 0 })
         return
       }
-    })().catch(() => undefined)
+    })().catch(() => undefined))
   }
 
   /** A very quick reply waits a moment for its title, so it's saved with it. */
   async function titled(job: RunningJob) {
     let timer: NodeJS.Timeout | undefined
-    await Promise.race([titles.get(job.id)?.now, new Promise((r) => { timer = setTimeout(r, d.titleWaitMs ?? 2500) })])
+    await Promise.race([titles.get(job.id), new Promise((r) => { timer = setTimeout(r, d.titleWaitMs ?? 2500) })])
     clearTimeout(timer)
   }
 
@@ -849,7 +877,7 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
     const id = m.id && ID.test(m.id) ? m.id : randomUUID()
     const w = m.job ? workedOf(m.job, now()) : {}
     await data.apply({ kind: 'add_message', threadId, message: { id, thread_id: threadId, parent_id: m.parentId ?? null, role: m.role, provenance: m.provenance, text: m.text, commit_sha: m.commitSha ?? null, created_at: isoNow(now()),
-      ...('steps' in w ? { steps: w.steps } : {}), ...('workedMs' in w ? { worked_ms: w.workedMs } : {}), ...('files' in w ? { files: w.files } : {}), ...('title' in w ? { title: w.title } : {}), ...('ending' in w ? { ending: w.ending } : {}), ...('left' in w ? { left: w.left } : {}) } })
+      ...('steps' in w ? { steps: w.steps } : {}), ...('workedMs' in w ? { worked_ms: w.workedMs } : {}), ...('files' in w ? { files: w.files } : {}), ...('title' in w ? { title: w.title } : {}), ...('ending' in w ? { ending: w.ending } : {}), ...('left' in w ? { left: w.left } : {}), ...('parts' in w ? { parts: w.parts } : {}) } })
     return id
   }
 
@@ -869,10 +897,17 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
     job.left = e?.left
   }
 
+  /** Runs whose own message isn't in the chat yet (they wait in line, or are just starting): what's said to them comes after it. */
+  const opening = new Map<string, { done: Promise<void>; open: () => void }>()
+
   function startJob(slug: string, kind: string, b: AiRequest | undefined, work: (ctx: { job: RunningJob; emit: (e: object) => void; approve: QuickBuildInput['approve']; onEvent: (e: HarnessEvent) => void; onLedger: QuickBuildInput['onLedger'] }) => Promise<object>) {
     const id = randomUUID()
     const job: RunningJob = { id, slug, kind, status: 'queued' }
     jobs.set(id, job)
+    if (typeof (b as { message?: unknown } | undefined)?.message === 'string') {
+      let open = () => {}
+      opening.set(id, { done: new Promise<void>((r) => { open = r }), open: () => { opening.delete(id); open() } })
+    }
     hold()
     kept.keep(job)
     const emit = (e: object) => d.broadcast({ jobId: id, slug, kind, ...e })
@@ -902,7 +937,24 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
     })
     const stopper = new AbortController()
     stoppers.set(id, stopper)
-    const onEvent: EventSink = Object.assign((e: HarnessEvent) => { if (job.stop) throw new Error('stopped by owner'); recordStep(job, e); emit({ type: 'progress', event: e }) }, { signal: stopper.signal })
+    const onEvent: EventSink = Object.assign((e: HarnessEvent) => {
+      if (job.stop) throw new Error('stopped by owner')
+      if (isQuiet(e)) return
+      if (e.type === 'tool.start') {
+        if (e.name === 'wait') e = { ...e, about: `Waiting for ${commands.going(id).map((g) => `“${g.about}”`).join(' and ') || 'nothing'}`.slice(0, 200) }
+        job.now = { name: e.name, ...(e.about ? { about: e.about } : {}), ...(e.target ? { target: e.target } : {}), at: now() }
+      } else if (e.type === 'tool') {
+        if (e.name === 'wait' && job.now?.about) e = { ...e, about: job.now.about }
+        job.now = undefined
+        job.quiet = (job.quiet ?? 0) + 1
+      } else if (e.type === 'answer') {
+        // It answers the owner in the chat, where it stays.
+        e = { ...e, id: randomUUID() }
+        void recordMessage(job.threadId ?? slug, { id: e.id, role: 'assistant', provenance: 'agent', text: e.text }).then(() => data?.save(`rocket: ${kind} ${slug}`)).catch(() => undefined)
+      }
+      recordStep(job, e)
+      emit({ type: 'progress', event: e })
+    }, { signal: stopper.signal })
     let noted = 0
     const onLedger: QuickBuildInput['onLedger'] = async (e) => {
       // The API's own count of what the model read plus what it wrote: what the next turn carries (the context meter).
@@ -954,6 +1006,7 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
         stoppers.delete(id)
         commands.end(id)
         titles.delete(id)
+        opening.get(id)?.open()
         if (erased.has(slug)) kept.forget(slug)
         else {
           kept.keep(job)
@@ -1073,9 +1126,9 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
    * `dir`: the project folder the command's file changes are saved into (they go in the reply's commit).
    * `chat`: the reply that runs it; a command that takes long comes back to the AI, for its Stop button and for the owner's messages too.
    */
-  const runCommandFor = (slug: string, emit?: (e: object) => void, dir?: string, chat?: { job: RunningJob; signal?: AbortSignal }) => async (cmd: string, o: { minutes?: number; helper?: boolean } = {}) => {
+  const runCommandFor = (slug: string, emit?: (e: object) => void, dir?: string, chat?: { job: RunningJob; signal?: AbortSignal }) => async (cmd: string, o: { minutes?: number; helper?: boolean; background?: boolean; about?: string } = {}) => {
     // One machine (a Sprite): the command runs right here, in the project folder, so its changes are already saved.
-    if (d.localCommands && chat) return commands.run(chat.job.id, cmd, projectDir(slug), { minutes: o.minutes, signal: chat.signal, waiting: o.helper ? undefined : () => !!chat.job.inbox?.length })
+    if (d.localCommands && chat) return commands.run(chat.job.id, cmd, projectDir(slug), { minutes: o.minutes, background: o.background, about: o.about, tells: !o.helper, signal: chat.signal, waiting: o.helper ? undefined : () => !!chat.job.inbox?.length })
     if (d.localCommands) { const r = await shell(cmd, projectDir(slug)); return `exit ${r.code}\n${r.output}` }
     if (!d.previews) return "The project's computer isn't set up (Rocket needs the E2B sandboxes key in Settings → Keys), so the command couldn't run."
     try { await syncForCommand(slug, emit) } catch (e: any) {
@@ -1252,7 +1305,11 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
     const asked: NameMessage[] = said.map((text) => ({ role: 'user', text }))
     let times = 0
     /** The AI stopped: is everything the owner asked for done? If not, it's told what's left and goes on by itself. */
-    const review: QuickBuildInput['review'] = d.finishCheck === false || b.planOnly ? undefined : async (at) => {
+    const waitedFor = new Set<number>()
+    const review: QuickBuildInput['review'] = b.planOnly ? undefined : async (at) => {
+      const going = commands.going(c.job.id).filter((g) => g.background && !waitedFor.has(g.pid))
+      if (going.length) { for (const g of going) waitedFor.add(g.pid); return stillGoing(going) }
+      if (d.finishCheck === false) return undefined
       // An answer to a question, not work.
       if (!times && !at.writes && at.calls < 5) return undefined
       const text = finishText(asked, box.current.milestones, at.text, at.history)
@@ -1268,6 +1325,18 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
       times++
       return goOn(f.left)
     }
+    // The Plan tab moves along while it works: everything used to be saved when the run ended, hours later.
+    let planSaved = true, planTimer: NodeJS.Timeout | undefined, planning: Promise<unknown> = Promise.resolve()
+    const savePlan = () => (planning = planning.then(async () => {
+      clearTimeout(planTimer)
+      planTimer = undefined
+      const ops = box.take()
+      if (!ops.length && planSaved) return
+      planSaved = ops.length ? await saveRoadmap(b.slug, ops, `rocket: roadmap from chat ${b.slug}`) : await data!.save(`rocket: roadmap from chat ${b.slug}`, { force: true }).then(() => true, () => false)
+      if (planSaved) c.emit({ type: 'progress', event: { type: 'plan' } })
+    }))
+    let nudged = 0
+    const signal = (c.onEvent as EventSink).signal
     let workKept = now()
     const r = await quickBuild({
       projectDir: dir, message: b.message, history, images: (b as any).images, rules, projectNotes: b.projectNotes ?? '',
@@ -1278,7 +1347,15 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
         return nameFrom(n?.text.trim(), 72) ?? undefined
       },
       milestoneId: b.milestoneId, model, cheap, budget, askFirst: !!b.askFirst, planOnly: !!b.planOnly, allowFileProtocol: d.allowFileProtocol,
-      approve: c.approve, runCommand: runCommandFor(b.slug, c.emit, dir, { job: c.job, signal: (c.onEvent as EventSink).signal }), turnEnded: () => commands.end(c.job.id), onHistory: (h) => { live = h }, bashTools: !!d.localCommands, onEvent: c.onEvent,
+      approve: c.approve, runCommand: runCommandFor(b.slug, c.emit, dir, { job: c.job, signal: (c.onEvent as EventSink).signal }), turnEnded: () => commands.end(c.job.id),
+      ...(d.localCommands ? { wait: (minutes?: number) => commands.wait(c.job.id, { minutes, signal, waiting: () => !!c.job.inbox?.length }) } : {}),
+      news: () => {
+        const steps = c.job.quiet ?? 0
+        const nudge = steps && steps !== nudged && !b.planOnly ? progressNudge(c.job.progress, steps) : undefined
+        nudged = steps
+        return [...commands.news(c.job.id).map((t) => `Rocket: a command you started ended.\n${asData('background-command', t)}`), ...(nudge ? [nudge] : [])]
+      },
+      onHistory: (h) => { live = h }, bashTools: !!d.localCommands, onEvent: c.onEvent,
       onLedger: async (e) => {
         await c.onLedger(e)
         // This computer can be restarted at any moment of a run that takes hours: what the AI knows is kept along the way.
@@ -1292,16 +1369,23 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
       },
       extraProtected: [...(extraBrief ? [extraBrief] : []), ...ctx.extraProtected],
       extraTools: [...ctx.extraTools, ...MILESTONE_TOOLS],
-      extraExecute: async (name, input) => (name.startsWith('milestone_') ? box.run(name, input) : ctx.extraExecute(name, input)),
+      extraExecute: async (name, input) => {
+        if (!name.startsWith('milestone_')) return ctx.extraExecute(name, input)
+        const said = box.run(name, input)
+        if (box.ops.length) planTimer ??= setTimeout(() => void savePlan().catch(() => undefined), d.planSaveMs ?? 1500)
+        return said
+      },
       mustAsk: ctx.mustAsk,
     }).catch(async (e) => {
+      await savePlan().catch(() => undefined)
       // Stopped or failed: the next message still knows what this one did.
       if (live) await saveWork(workKey, said, endedEarly(live)).catch(() => undefined)
       throw e
     })
     r.costUsd += namingUsd
     await ctx.afterTurn()
-    if (!(await saveRoadmap(b.slug, box.ops, `rocket: roadmap from chat ${b.slug}`))) r.text = `${r.text}\n\nRocket couldn't save this to GitHub just now, so your Plan tab doesn't show it yet.`.trim()
+    await savePlan().catch(() => { planSaved = false })
+    if (!planSaved) r.text = `${r.text}\n\nRocket couldn't save this to GitHub just now, so your Plan tab doesn't show it yet.`.trim()
     if (r.status !== 'paused_cap') await saveWork(workKey, said, r.history).catch(() => undefined)
     if (r.split) c.job.split = r.split
     settle(c.job, r.status)
@@ -1693,6 +1777,7 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
         const original = String(b.message)
         const id = startJob(b.slug, 'quick', b, async (c) => {
           const ownerId = await recordMessage(threadId, { id: b.messageId, parentId: b.parentId, role: 'owner', provenance: 'owner', text: b.message })
+          opening.get(c.job.id)?.open()
           if (images.length) {
             b.message = `${b.message}\n\n${await saveChatPhotos(projectDir(b.slug), images)}`
             b.images = images
@@ -1850,6 +1935,7 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
         const threadId = ID.test(b.threadId ?? '') ? b.threadId : `${b.slug}-plan`
         const id = startJob(b.slug, 'plan', b, async (c) => {
           const ownerId = await recordMessage(threadId, { id: b.messageId, parentId: b.parentId, role: 'owner', provenance: 'owner', text: message })
+          opening.get(c.job.id)?.open()
           const box = new MilestoneToolbox(await roadmapOf(b.slug), now)
           const files = new FileTools(projectDir(b.slug))
           const ctx = await turnContext(b.slug, message, b, c.emit, c.job)
@@ -2305,9 +2391,13 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
         const notes = [images.length ? await saveChatPhotos(projectDir(j.slug), images) : '', files.length ? await saveChatFiles(projectDir(j.slug), files) : ''].filter(Boolean)
         if (over()) return late
         ;(j.inbox ??= []).push({ ...(ID.test(b.messageId ?? '') ? { id: b.messageId } : {}), text: [text, ...notes].join('\n\n'), said: text, ...(images.length ? { images } : {}) })
-        titleRun(j, text)
+        // The work keeps its name: "so what's left?" called a rebuild of a whole app "Explain slow roadmap progress" (27 Dec).
         const thread = ID.test(b.threadId ?? '') ? b.threadId : j.threadId ?? j.slug
-        await recordMessage(thread, { id: b.messageId, role: 'owner', provenance: 'owner', text: `Steering: ${text}` }).catch(() => undefined)
+        j.threadId ??= thread
+        const keep = () => recordMessage(thread, { id: b.messageId, role: 'owner', provenance: 'owner', text: `Steering: ${text}` }).catch(() => undefined)
+        const first = opening.get(j.id)?.done
+        if (first) void first.then(keep)
+        else await keep()
         return { status: 200, body: { ok: true, queued: j.status === 'queued' } }
       }
       m = p.match(/^\/phone\/([0-9a-f-]+)$/)

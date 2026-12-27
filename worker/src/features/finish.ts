@@ -18,7 +18,7 @@ left: what is still open or what the AI needs, for the owner, in plain everyday 
 /** How often an AI that stops early is sent on in one reply. */
 export const MOST_TIMES = 30
 
-export const goOn = (left?: string) => `Rocket: this isn't finished yet.${left ? ` Still open: ${left}` : ''} Go on now and finish it, everything the owner asked for. You have all the time and steps you need, and nobody is waiting at the screen. Something slow outside (a build in a queue) is no reason to stop: do the other open parts first, then wait for it with one bash command (minutes up to 60) that looks once a minute and returns when it changes, as often as it takes, and look at what came out. If a part can't be done, do all the others. Only end when everything asked for is done and checked, or when what's left is something only the owner can give; then say exactly what that is.`
+export const goOn = (left?: string) => `Rocket: this isn't finished yet.${left ? ` Still open: ${left}` : ''} Go on now and finish it, everything the owner asked for. You have all the time and steps you need, and nobody is waiting at the screen. Something slow outside (a build in a queue) is no reason to stop: watch it with a bash command in the background (background: true) that looks once a minute and ends when it changes, do the other open parts meanwhile, then use wait, as often as it takes, and look at what came out. If a part can't be done, do all the others. Only end when everything asked for is done and checked, or when what's left is something only the owner can give; then say exactly what that is.`
 
 const short = (s: string, n: number) => (s.length <= n ? s : `${s.slice(0, n)}…`)
 
