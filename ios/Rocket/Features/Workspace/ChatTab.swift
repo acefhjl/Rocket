@@ -163,6 +163,7 @@ struct ChatTab: View {
                                edit: editAction(m),
                                regenerate: m.id == lastReply ? regenerateAction(m) : nil,
                                implement: m.id == lastReply ? implementAction(m) : nil,
+                               carryOn: m.id == lastReply ? carryOnAction(m) : nil,
                                seeIt: m.id == lastVersion && !model.iphoneOnly.contains(slug) ? { show(.preview) } : nil)
                         .id(m.id)
                 }
@@ -297,6 +298,12 @@ struct ChatTab: View {
         return { Task { await model.regenerate(project.slug, reply: m) } }
     }
 
+    /// It stopped with work left: one tap goes on with it.
+    private func carryOnAction(_ m: ChatMessage) -> (() -> Void)? {
+        guard idle, m.ending == RunEnding.unfinished.rawValue else { return nil }
+        return { nearBottom = true; Task { await model.sendChat("Carry on", slug: slug, milestoneId: openMilestoneId) } }
+    }
+
     private func implementAction(_ m: ChatMessage) -> (() -> Void)? {
         guard idle, model.isPlan(m) else { return nil }
         return { Task { await model.implementPlan(project.slug) } }
@@ -404,6 +411,8 @@ struct MessageRow: View {
     var regenerate: (() -> Void)? = nil
     /// Plan first reply: build the plan.
     var implement: (() -> Void)? = nil
+    /// A reply that left work open: go on with it.
+    var carryOn: (() -> Void)? = nil
     /// The latest saved version: open the app itself.
     var seeIt: (() -> Void)? = nil
     @Environment(AppModel.self) private var model
@@ -503,6 +512,10 @@ struct MessageRow: View {
                 ForEach(message.files ?? []) { FileCard(file: $0) }
                 // What it put on the Canvas, side by side.
                 if !placed.isEmpty { CanvasCards(slug: slug, placed: placed, message: message.id) }
+                if open, let left = message.left, !left.isEmpty {
+                    Text("\(ending == .unfinished ? "Still open" : "Needs from you"): \(left)").tkFont(15).foregroundStyle(Color.need)
+                        .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("stillOpen")
+                }
                 actions(failed: failed, finished: finished)
             }
             .padding(.horizontal, 16).padding(.vertical, 13)
@@ -525,6 +538,7 @@ struct MessageRow: View {
         if let implement {
             Button("Build this plan", action: implement).buttonStyle(CompactCapsuleStyle(height: 44)).accessibilityIdentifier("implementPlan")
         }
+        if let carryOn { pill("next", "Carry on", carryOn).accessibilityIdentifier("carryOnReply") }
         if failed, let regenerate {
             pill("reload", "Try again", regenerate).accessibilityIdentifier("retryReply")
         }

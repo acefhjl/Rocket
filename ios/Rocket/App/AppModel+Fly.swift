@@ -66,7 +66,7 @@ extension AppModel {
         guard let id = settings.builderModel, let f = FlyModels.split(id), flyRoutes[f.connection] == nil else { return }
         await loadFly()
         guard flyRoutes[f.connection] == nil else { return }
-        throw FriendlyError("Rocket couldn't reach the AI service of \(ModelName.pretty(id)) just now.", detail: flyProblem ?? flyModelProblems[f.connection] ?? "", action: "OK")
+        throw FriendlyError("Rocket couldn't reach the AI service of \(ModelName.pretty(id)) just now.", action: "OK", detail: flyProblem ?? flyModelProblems[f.connection] ?? "")
     }
 
     /// What to say when a provider lists no models for the key (Vilao lists only the models added to the key).

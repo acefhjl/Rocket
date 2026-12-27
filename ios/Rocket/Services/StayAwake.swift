@@ -18,6 +18,14 @@ final class StayAwake {
         set { UserDefaults.standard.set(newValue, forKey: "stayAwake"); update() }
     }
 
+    /// Messages on their way: waking Rocket's computer can take a minute, and a message that hasn't reached it starts nothing.
+    private var sending = 0 { didSet { update() } }
+    func sent(_ message: () async -> Void) async {
+        sending += 1
+        await message()
+        sending -= 1
+    }
+
     private var away = false
     private var player: AVAudioPlayer?
     private var rest = UIBackgroundTaskIdentifier.invalid
@@ -46,7 +54,7 @@ final class StayAwake {
     }
 
     private func update() {
-        if working, away, allowed { play(); return }
+        if working || sending > 0, away, allowed { play(); return }
         guard player != nil else { return }
         // It just ended: a moment to say so, save the reply and fix the Lock Screen card before iOS puts Rocket to sleep.
         if away, rest == .invalid {

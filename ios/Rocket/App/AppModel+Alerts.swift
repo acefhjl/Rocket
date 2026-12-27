@@ -128,7 +128,10 @@ extension AppModel {
     func alertsLink() async -> URL? {
         guard await buildComputer.ensureReady(self) else { return nil }
         do { return (try await buildComputer.call("POST", "/alerts/link")["url"] as? String).flatMap(URL.init(string:)) }
-        catch { show(error); return nil }
+        catch let f as FriendlyError where f.detail.contains("HTTP 404") {
+            problem = FriendlyError("Rocket’s computer is still getting this version. It does that by itself when nothing is running. Try again in a few minutes.", action: "OK")
+        } catch { show(error) }
+        return nil
     }
 
     /// True when Apple took it.

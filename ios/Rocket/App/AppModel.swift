@@ -1001,8 +1001,10 @@ final class AppModel {
         await SentPhotos.keep(images, files, for: id)
         let mine = addLocalMessage(OwnerWords.shown(clean, photos: images.count, files: names, earlier: earlier), to: slug, thread: key, id: id)
         if demo { return }
-        await deliver(PendingSend(text: clean, milestoneId: self.chat(slug, key)?.isFork == true ? nil : milestoneId, skill: skill, images: images, files: files,
-                                  earlier: earlier, threadId: key, messageId: mine.id, parentId: mine.parentId, planOnly: planOnly ?? (planMode[slug] == true)), slug: slug)
+        let send = PendingSend(text: clean, milestoneId: self.chat(slug, key)?.isFork == true ? nil : milestoneId, skill: skill, images: images, files: files,
+                               earlier: earlier, threadId: key, messageId: mine.id, parentId: mine.parentId, planOnly: planOnly ?? (planMode[slug] == true))
+        // Also when the phone is locked right after: it still has to get there.
+        await StayAwake.shared.sent { await deliver(send, slug: slug) }
     }
 
     /// A request waiting for the build computer; sent as soon as it's up (no setup steps for the owner).

@@ -180,6 +180,7 @@ final class ScreenshotTests: XCTestCase {
         XCTAssertEqual(Set(cards.map { $0.frame.minY.rounded() }).count, 1, "They're side by side")
         XCTAssertTrue(cards[0].isEnabled)
         XCTAssertFalse(cards[2].isEnabled, "Its picture isn't here yet")
+        XCTAssertTrue(app.buttons["carryOnReply"].firstMatch.exists)
         app.buttons["1 more on the Canvas"].firstMatch.tap()
         XCTAssertTrue(app.textFields["Search the Canvas"].firstMatch.waitForExistence(timeout: 5))
     }
