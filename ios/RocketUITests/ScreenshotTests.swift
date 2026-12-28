@@ -209,6 +209,28 @@ final class ScreenshotTests: XCTestCase {
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS 'Tested the goals and assists'")).firstMatch.waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Wrote the player page'")).firstMatch.exists, "A step without details is plain words, not a button that's off")
         XCTAssertEqual(every.label, "Hide the steps")
+        // The newest step is what's in view, above the message box.
+        sleep(1)
+        let newest = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'It builds. Next'")).firstMatch
+        XCTAssertTrue(newest.isHittable, "The steps opened out of sight: \(newest.frame)")
+        XCTAssertLessThan(newest.frame.maxY, app.descendants(matching: .any)["chatField"].firstMatch.frame.minY)
+        XCTAssertTrue(every.isHittable, "The way to close them went out of sight: \(every.frame)")
+    }
+
+    /// Typing, and the clock of a run that's going, draw no message again: on a long chat that made Rocket slow.
+    func testTypingDrawsNoMessageAgain() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo", "-appearance", "dark", "-screen", "workspace-answers", "-countRows"]
+        app.launch()
+        let field = app.descendants(matching: .any)["chatField"].firstMatch, count = app.staticTexts["rowsDrawn"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 20))
+        field.tap()
+        sleep(4)
+        let before = Int(count.label) ?? -1
+        XCTAssertGreaterThan(before, 0)
+        field.typeText("Is the table done too")
+        sleep(2)
+        XCTAssertEqual(Int(count.label), before)
     }
 
     /// A question sent while it works has its answer in the chat, and one without an answer yet says that it's coming.

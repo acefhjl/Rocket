@@ -97,6 +97,11 @@ struct ChatTab: View {
         } message: {
             Text("The app goes back to how it was after this reply. Nothing is lost: later work stays in History and you can go forward again.")
         }
+        .overlay(alignment: .top) {
+            if LaunchOptions.args.contains("-countRows") {
+                TimelineView(.periodic(from: .now, by: 0.5)) { _ in Text("\(MessageRow.drawn)").font(.caption2).accessibilityIdentifier("rowsDrawn") }
+            }
+        }
         .overlay { if model.busy { ProgressView().padding(20).rocketGlass(RoundedRectangle(cornerRadius: 20, style: .continuous), interactive: false) } }
         .onAppear {
             if model.demo, LaunchOptions.screen == "workspace-skills" { draft = "/" }
@@ -435,7 +440,11 @@ struct MessageRow: View, Equatable {
             && (a.carryOn == nil) == (b.carryOn == nil) && (a.seeIt == nil) == (b.seeIt == nil)
     }
 
+    /// How often a message was drawn, for the test that typing draws none (-countRows).
+    static var drawn = 0
+
     var body: some View {
+        let _ = Self.drawn += 1
         switch message.role {
         case .system: notice
         case .summary: summary
