@@ -119,13 +119,15 @@ jobs:
     name: Pictures of the app
     # Only when asked for, and never for the version people install.
     if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && (inputs.pictures != '' || inputs.tests)
-    runs-on: macos-26
-    timeout-minutes: 45
+    runs-on: ${{ matrix.mac }}
+    timeout-minutes: 75
     strategy:
       fail-fast: false
-      # The screens are shared out over a few machines; the first one also runs the tests.
+      # The screens are shared out over a few machines; the first one also runs the tests. Tests alone run on a new and an
+      # older Mac at once: often there's no new one free for an hour.
       matrix:
         part: ${{ fromJSON(inputs.pictures != '' && '[0, 1, 2]' || '[0]') }}
+        mac: ${{ fromJSON(inputs.pictures != '' && '["macos-26"]' || '["macos-26", "macos-26-intel"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Select Xcode
@@ -138,7 +140,7 @@ jobs:
         run: |
           set -o pipefail
           xcodebuild -project Rocket.xcodeproj -scheme Rocket -configuration Debug -sdk iphonesimulator \
-            -destination 'generic/platform=iOS Simulator' ARCHS=arm64 -derivedDataPath build/sim \
+            -destination 'generic/platform=iOS Simulator' ARCHS=$(uname -m) -derivedDataPath build/sim \
             CODE_SIGNING_ALLOWED=NO build | tee build-sim.log | grep -E "error:|\*\* BUILD" || true
           # The folder is there even when the app didn't compile, so go by what Xcode said.
           grep -q "\*\* BUILD SUCCEEDED" build-sim.log || { grep -A6 "error:" build-sim.log | head -150; exit 1; }
@@ -162,6 +164,6 @@ jobs:
           which=(-skip-testing:RocketUITests/ScreenshotTests/testPhotographEveryScreen)
           if [[ -n "$ONLY" ]]; then which=(); for t in $ONLY; do which+=("-only-testing:RocketUITests/ScreenshotTests/$t"); done; fi
           xcodebuild -project Rocket.xcodeproj -scheme Rocket -configuration Debug \
-            -destination 'platform=iOS Simulator,name=iPhone 17 Pro' ARCHS=arm64 -derivedDataPath build/sim CODE_SIGNING_ALLOWED=NO \
+            -destination 'platform=iOS Simulator,name=iPhone 17 Pro' ARCHS=$(uname -m) -derivedDataPath build/sim CODE_SIGNING_ALLOWED=NO \
             "${which[@]}" test | tee test.log | grep -E "error:|Test Case|\*\* TEST|Executed" || { tail -40 test.log; exit 1; }
           grep -q "\*\* TEST SUCCEEDED" test.log
