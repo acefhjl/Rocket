@@ -5,6 +5,7 @@ import { isoNow } from './roadmap.js'
 import { asData } from '../ai/harness.js'
 import type { ToolSpec } from '../ai/tools.js'
 import type { ImageInput } from '../ai/harness.js'
+import { safeProjectPath } from '../security/paths.js'
 import { inspectFile, fetchPublicPage, metaFor, compareMeta, pictureSize, type InspectImage } from './canvasFiles.js'
 
 /**
@@ -217,12 +218,12 @@ export class CanvasToolbox {
     return name === 'canvas_remove' && this.find(String(input.id))?.added_by === 'owner'
   }
 
-  private safeProjectPath(rel: string): string {
+  /** The same rules as the AI's own file tools: nothing outside the project, through a link, or (to write) protected. */
+  private inProject(rel: unknown, forWrite: boolean): string {
     if (!this.io.projectDir) throw new Error('no project is open')
-    const clean = String(rel).replace(/^\/+/, '')
-    const full = path.resolve(this.io.projectDir, clean)
-    if (!clean || !full.startsWith(path.resolve(this.io.projectDir) + path.sep) || clean.split('/').includes('.git')) throw new Error('that path is outside the project')
-    return full
+    const clean = String(rel ?? '').replace(/^\/+/, '')
+    if (!clean || clean.split(/[\\/]/).some((x) => x === '.git' || x === '..')) throw new Error('that path is outside the project')
+    return safeProjectPath(this.io.projectDir, clean, { forWrite })
   }
 
   private async addFile(title: string, bytes: Buffer, input: Record<string, any>, from = title): Promise<string> {
@@ -314,7 +315,7 @@ export class CanvasToolbox {
         if (!title) throw new Error('a title is needed')
         if (input.kind === 'file') {
           if (input.path) {
-            const src = this.io.source ? this.io.source(String(input.path)) : this.safeProjectPath(input.path)
+            const src = this.io.source ? this.io.source(String(input.path)) : this.inProject(input.path, false)
             return this.addFile(title, await fs.readFile(src), input, path.basename(src))
           }
           if (typeof input.text === 'string') return this.addFile(title, Buffer.from(input.text, 'utf8'), input)
@@ -353,7 +354,7 @@ export class CanvasToolbox {
       case 'canvas_copy_to_project': {
         const it = this.must(input.id)
         if (!it.asset_ref) throw new Error('only files can be copied into the project')
-        const dest = this.safeProjectPath(input.path)
+        const dest = this.inProject(input.path, true)
         const b = await this.bytes(it, input.version)
         if (!b) throw new Error("the file couldn't be read just now")
         await fs.mkdir(path.dirname(dest), { recursive: true })

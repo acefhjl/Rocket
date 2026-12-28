@@ -270,6 +270,14 @@ describe("Updating Rocket's computer", () => {
     expect(fs.existsSync(path.join(c.dir, 'current', 'worker', 'dist', 'main.js'))).toBe(true)
   })
 
+  it('tries another port when the one it picked is taken, instead of calling the new version broken', () => {
+    const c = scripted(`const fs = require("fs"), f = process.env.ROCKET_APP_DIR + "/tries"; fs.appendFileSync(f, "x")
+      if (fs.readFileSync(f, "utf8").length < 3) throw new Error("listen EADDRINUSE: address already in use"); ${works}`)
+    c.run()
+    expect(fs.readFileSync(path.join(c.dir, 'tries'), 'utf8')).toBe('xxx')
+    expect(fs.existsSync(path.join(c.dir, 'current', 'worker', 'dist', 'main.js'))).toBe(true)
+  })
+
   it("stays on the version that runs when the new one doesn't start", () => {
     const c = scripted('throw new Error("broken build")')
     fs.mkdirSync(path.join(c.dir, 'releases', 'old'), { recursive: true })

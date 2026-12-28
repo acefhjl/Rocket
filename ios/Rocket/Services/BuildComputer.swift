@@ -306,11 +306,7 @@ final class BuildComputer {
             status = .working("Connecting to your computer…")
             await loadModels(app)
             try await waitForHealth()
-            let secret = Self.workerSecret()
-            var req = try request("POST", "/claim")
-            req.setValue(secret, forHTTPHeaderField: "x-rocket-secret")
-            req.setValue(gh, forHTTPHeaderField: "x-github-token")
-            let r = try await URLSessionTransport().send(req)
+            let r = try await pair(Self.workerSecret(), gh)
             guard r.ok else {
                 throw FriendlyError(r.status == 401 ? "Your computer belongs to another GitHub account. Sign in with \(app.user?.login ?? "the owner's account")." : "Your computer didn't let Rocket connect. Try again.",
                                     detail: "POST /claim → HTTP \(r.status) \(r.text.prefix(200))")
@@ -324,6 +320,7 @@ final class BuildComputer {
             // A restart forgets nothing on the computer, but open each project again so it's surely current.
             app.openedProjects.removeAll()
             try await openStorage(app)
+            await renewKeyOnce(gh)
             connectSocket(app)
             status = .ready
             await catchUp(app)
@@ -335,6 +332,30 @@ final class BuildComputer {
             let msg = f?.message ?? error.localizedDescription
             failureDetail = [msg, f?.detail ?? ""].filter { !$0.isEmpty }.joined(separator: "\n")
             status = .failed(msg)
+        }
+    }
+
+    /// Gives the computer this phone's key; it checks the GitHub sign-in with GitHub first.
+    private func pair(_ secret: String, _ gh: String) async throws -> HTTPResponse {
+        var req = try request("POST", "/claim")
+        req.setValue(secret, forHTTPHeaderField: "x-rocket-secret")
+        req.setValue(gh, forHTTPHeaderField: "x-github-token")
+        return try await URLSessionTransport().send(req)
+    }
+
+    private static let keyRenewedKey = "bc.keyRenewed"
+    /// The computer keeps only this key's fingerprint now. The first time it says so, the phone makes a new key, once.
+    private func renewKeyOnce(_ gh: String) async {
+        guard !UserDefaults.standard.bool(forKey: Self.keyRenewedKey),
+              let st = try? await call("GET", "/status"), st["keyHidden"] as? Bool == true else { return }
+        let old = Self.workerSecret(), new = Self.newSecret()
+        do {
+            guard try await pair(new, gh).ok else { return }
+            try Keychain.save(new, for: .workerSecret)
+            UserDefaults.standard.set(true, forKey: Self.keyRenewedKey)
+        } catch {
+            // No answer, or the phone couldn't keep it: back to the key both of them know.
+            _ = try? await pair(old, gh)
         }
     }
 
@@ -478,11 +499,15 @@ final class BuildComputer {
 
     private static func workerSecret() -> String {
         if let s = Keychain.get(.workerSecret) { return s }
-        var bytes = [UInt8](repeating: 0, count: 32)
-        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
-        let s = Data(bytes).base64EncodedString()
+        let s = newSecret()
         Keychain.set(s, for: .workerSecret)
         return s
+    }
+
+    private static func newSecret() -> String {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        return Data(bytes).base64EncodedString()
     }
 
     // MARK: Talking to it

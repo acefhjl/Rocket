@@ -14,14 +14,21 @@ exec 9>"$APP/update.lock"; flock -w 240 9 || { echo "another update is still wor
 whole() { [ -f "$R/COMMIT" ] && [ -f "$R/worker/dist/main.js" ]; }
 # Starts the new version once beside the running one, with an empty home, and asks whether it answers.
 starts() {
-  local port=$((20000 + RANDOM % 20000)) pid ok=1
-  PORT=$port NODE_ENV=production ROCKET_HOME="$T/.try/home" node dist/main.js > "$T/.try.log" 2>&1 & pid=$!
-  for _ in $(seq 1 60); do
-    if curl -fs -m 2 --noproxy '*' "http://127.0.0.1:$port/health" > /dev/null 2>&1; then ok=0; break; fi
-    kill -0 "$pid" 2>/dev/null || break
-    sleep 0.25
+  local port pid ok=1 go
+  # A port that happens to be taken says nothing about the new version: another one is tried.
+  for go in 1 2 3 4 5; do
+    port=$((20000 + RANDOM % 12000)); echo "listen EADDRINUSE $port" > "$T/.try.log"
+    # Something else that answers there would pass for the new version.
+    if (exec 3<> "/dev/tcp/127.0.0.1/$port") 2>/dev/null; then continue; fi
+    PORT=$port NODE_ENV=production ROCKET_HOME="$T/.try/home" node dist/main.js > "$T/.try.log" 2>&1 & pid=$!
+    for _ in $(seq 1 60); do
+      if curl -fs -m 2 --noproxy '*' "http://127.0.0.1:$port/health" > /dev/null 2>&1; then ok=0; break; fi
+      kill -0 "$pid" 2>/dev/null || break
+      sleep 0.25
+    done
+    kill -9 "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
+    if [ $ok = 0 ] || ! grep -q EADDRINUSE "$T/.try.log"; then break; fi
   done
-  kill -9 "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
   [ $ok = 0 ] || grep -m 3 Error "$T/.try.log" || tail -n 8 "$T/.try.log"
   rm -rf "$T/.try" "$T/.try.log"
   return $ok

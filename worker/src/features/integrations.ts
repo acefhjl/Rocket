@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { checkPublicHttps } from '../security/urls.js'
+import { checkPublicHttps, publicFetch } from '../security/urls.js'
 import { asData } from '../ai/harness.js'
 import type { ToolSpec } from '../ai/tools.js'
 
@@ -37,7 +37,7 @@ export function webApiUrl(api: WebApi, p: string, query?: string): string {
   return u.toString()
 }
 
-export async function callWebApi(api: WebApi, input: Record<string, any>, f: typeof fetch = fetch): Promise<string> {
+export async function callWebApi(api: WebApi, input: Record<string, any>, f: typeof fetch = publicFetch): Promise<string> {
   const method = String(input.method).toUpperCase()
   if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) throw new Error('unsupported method')
   const url = webApiUrl(api, String(input.path), input.query)
@@ -67,7 +67,7 @@ export function labelOf(t: McpTool): 'read' | 'write' | 'delete' {
 export class McpClient {
   private session?: string
   private id = 0
-  constructor(readonly url: string, private f: typeof fetch = fetch) {
+  constructor(readonly url: string, private f: typeof fetch = publicFetch) {
     const bad = checkPublicHttps(url)
     if (bad) throw new Error(bad)
   }

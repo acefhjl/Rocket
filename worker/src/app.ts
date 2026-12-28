@@ -11,7 +11,7 @@ import { runTurn, contextSplit, asData, tidyThinking, BASE_RULES, type HarnessEv
 import { Budget, monthKey, type Price, type Usage } from './ai/spending.js'
 import { aiSdkClient, ONEPROVIDER_ANTHROPIC, type Connection, type Effort, effortFor, classifyProviderError, describeServiceFailure, keyRefusedAtFly, withIdentity, PLAIN_PROBLEM, isCertificateError, CERTIFICATE_PROBLEM } from './ai/providers.js'
 import { withOwnerLanguage, cleanLanguage } from './ai/language.js'
-import { checkPublicHttps } from './security/urls.js'
+import { checkPublicHttps, publicFetch } from './security/urls.js'
 import { WEB_TOOLS, WebAllowList, searchUrl, parseSearch, searchAnswer, pageAnswer, pageText, parseFetched, type FetchedPage } from './features/web.js'
 import { PROGRESS_TOOL, SEND_FILE_TOOL } from './ai/tools.js'
 import { isQuiet, progressLine, progressNudge, readProgress, stillGoing, type NowStep, type Progress } from './features/progress.js'
@@ -568,12 +568,12 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
       if (i.kind === 'webapi') {
         const spec = webApiTool(i as WebApi)
         tools.push({ ...spec, write: false })
-        handlers.set(spec.name, (input) => outside(() => callWebApi(i as WebApi, input, d.fetchImpl ?? fetch)))
+        handlers.set(spec.name, (input) => outside(() => callWebApi(i as WebApi, input, d.fetchImpl ?? publicFetch)))
         mustAskSet.set(spec.name, (input) => webApiIsWrite(input))
       } else {
         const server = i as McpServer
         try {
-          const client = new McpClient(server.url, d.fetchImpl ?? fetch)
+          const client = new McpClient(server.url, d.fetchImpl ?? publicFetch)
           await client.connect()
           const listed = await client.listTools()
           const { specs, changed } = mcpToolSpecs(server, listed)
@@ -631,7 +631,13 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
         await cloneWithRetry(d.root, ['-q', '--depth=1', remote(o, r), tmp], `${o}/${r}`, opt)
         await fs.rm(path.join(tmp, '.git'), { recursive: true, force: true })
         await neutralise(tmp)
-        await fs.cp(tmp, target, { recursive: true })
+        // Links inside the copy stay links; one that leads out of it (to anything else on this computer) isn't copied.
+        const top = await fs.realpath(tmp)
+        await fs.cp(tmp, target, { recursive: true, verbatimSymlinks: true, filter: async (from) => {
+          if (!(await fs.lstat(from)).isSymbolicLink()) return true
+          const to = await fs.realpath(from).catch(() => '')
+          return to.startsWith(top + path.sep) && !path.isAbsolute(await fs.readlink(from))
+        } })
         const count = (await fs.readdir(target, { recursive: true })).length
         await noteSource(projectDir(slug), folder, `${o}/${r}`)
         return `Copied ${o}/${r} into ${folder}/ (${count} files and folders). Its GitHub workflows are switched off inside this project. Read its files with paths that start with ${folder}/ (for example ${folder}/README.md); list_files with dir "${folder}" lists them.`
@@ -1450,10 +1456,20 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
         if (b.confirm !== 'DELETE') return { status: 400, body: { error: 'bad request' } }
         if ([...jobs.values()].some((j) => j.status === 'running' || j.status === 'queued')) return { status: 409, body: { error: 'Rocket is working on something. Stop it first, then try again.' } }
         for (const slug of await fs.readdir(path.join(d.root, 'projects')).catch(() => [] as string[])) await d.previews?.pause(slug).catch(() => undefined)
-        for (const sub of ['projects', 'work', 'rocket-data', 'files', 'canvas-files', 'diagnostics', 'jobs']) await fs.rm(path.join(d.root, sub), { recursive: true, force: true })
+        await d.previews?.wipe?.().catch(() => undefined)
+        await commands.wipe().catch(() => undefined)
+        const mine = ['projects', 'work', 'rocket-data', 'files', 'canvas-files', 'diagnostics', 'jobs', 'pages']
+        // Halfway copies and downloads that a sudden stop left behind.
+        const halves = (await fs.readdir(d.root).catch(() => [] as string[])).filter((f) => /^(clone|import|skill)-/.test(f))
+        for (const sub of [...mine, ...halves]) await fs.rm(path.join(d.root, sub), { recursive: true, force: true })
         await fs.rm(ownersFile, { force: true })
         await fs.rm(storageFile, { force: true })
+        alerts?.forget()
         owners.clear()
+        jobs.clear()
+        erased.clear()
+        ownerLogin = ''
+        siteLogin = ''
         data = null
         return { status: 200, body: { ok: true } }
       }
@@ -2341,7 +2357,7 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
       // ---- Integrations (step 9) ----
       if (method === 'POST' && p === '/integrations/mcp/inspect') {
         try {
-          const client = new McpClient(String(b.url ?? ''), d.fetchImpl ?? fetch)
+          const client = new McpClient(String(b.url ?? ''), d.fetchImpl ?? publicFetch)
           const info = await client.connect()
           const tools = await client.listTools()
           return { status: 200, body: { server: info?.serverInfo ?? null, tools: tools.map((t) => ({ name: t.name, description: t.description ?? '', label: labelOf(t), pin: pinOf(t), schema: t.inputSchema ?? {} })) } }
@@ -2428,7 +2444,7 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
         const check = checkApproval(req, { requestId: m[1], actionHash: String(b.actionHash ?? ''), fromLockScreen: !!b.fromLockScreen }, now())
         if (!check.ok) return { status: 409, body: { error: check.reason } }
         approvals.delete(m[1])
-        req!.resolve(!!b.approve)
+        req!.resolve(b.approve === true)
         return { status: 200, body: { ok: true } }
       }
 

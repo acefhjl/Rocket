@@ -1,6 +1,5 @@
-import fs from 'node:fs'
 import path from 'node:path'
-import { createServer, VERSION, type SecretStore } from './server.js'
+import { createServer, VERSION } from './server.js'
 import { createApp } from './app.js'
 import { E2BPreviewHost } from './previewHost.js'
 import { E2BInspector } from './features/inspector.js'
@@ -8,6 +7,7 @@ import { keepTrustFresh } from './trust.js'
 import { oneProviderDrawer } from './features/pictures.js'
 import { readSpriteConfig, routeThroughGateway, ownerCheck, keepAwake, runningCommit, updater, gatewayCatalog, gatewayRoot, shapeCatalog, machineInfo, detectCustomAI } from './sprite.js'
 import { SpritePreviewHost } from './spritePreview.js'
+import { fileSecret } from './security/secretFile.js'
 
 keepTrustFresh()
 
@@ -17,18 +17,13 @@ keepTrustFresh()
  * No keys live here: E2B's egress proxy adds them to requests for the allowed hosts.
  */
 // The template snapshot starts this process before any phone exists, so the connection secret
-// arrives later: the phone claims it once (POST /claim) and it is kept in a 0600 file.
+// arrives later: the phone claims it once (POST /claim), and only its fingerprint is kept (secretFile.ts).
 // On Rocket's Fly.io computer (a Sprite), config.json says so: AI and git go through Fly's Connectors there.
 const sprite = readSpriteConfig()
 const direct = sprite ? routeThroughGateway(sprite) : fetch
 const home = process.env.ROCKET_HOME ?? (sprite ? path.join(sprite.appDir, 'home') : '/home/user/rocket')
 const secretFile = path.join(path.dirname(home), '.rocket-secret')
-let secret: string | null = process.env.ROCKET_WORKER_SECRET ?? null
-try { secret ??= fs.readFileSync(secretFile, 'utf8').trim() || null } catch { /* not claimed yet */ }
-const secrets: SecretStore = {
-  get: () => secret,
-  claim: (s) => { fs.mkdirSync(path.dirname(secretFile), { recursive: true }); fs.writeFileSync(secretFile, s, { mode: 0o600 }); secret = s },
-}
+const secrets = fileSecret(secretFile, process.env.ROCKET_WORKER_SECRET ?? null)
 const port = Number(process.env.PORT ?? 8080)
 // Previews on the Sprite run right here, reached through this computer's own address (see spritePreview.ts).
 const spritePreviews = sprite ? new SpritePreviewHost({ projectDir: (slug) => path.join(home, 'projects', slug), logDir: path.join(path.dirname(home), 'previews'), publicUrl: sprite.url }) : undefined
@@ -67,7 +62,7 @@ const srv = createServer(secrets, {
   file: (p) => app.file(p),
   page: (method, url, body) => app.page(method, url, body),
   async route(method, path, body) {
-    if (method === 'GET' && path === '/status') return { status: 200, body: { version: VERSION, sandbox: process.env.E2B_SANDBOX_ID ?? null, machine: sprite ? 'sprite' : 'e2b', commit: running, ...(sprite ? { info: machineInfo(home), update: updates!.state() } : {}) } }
+    if (method === 'GET' && path === '/status') return { status: 200, body: { version: VERSION, sandbox: process.env.E2B_SANDBOX_ID ?? null, machine: sprite ? 'sprite' : 'e2b', commit: running, keyHidden: true, ...(sprite ? { info: machineInfo(home), update: updates!.state() } : {}) } }
     // The phone asks for the commit its app was built from; never while a job is working.
     if (sprite && method === 'POST' && path === '/update') {
       const commit = String((body as any)?.commit ?? '')

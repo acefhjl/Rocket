@@ -44,8 +44,8 @@ export function decodeEntities(s: string): string {
   return s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+\d*);/gi, (m, e: string) => {
     const k = e.toLowerCase()
     if (ENTITIES[k] !== undefined) return ENTITIES[k]
-    if (k.startsWith('#x')) { const n = parseInt(k.slice(2), 16); return Number.isFinite(n) ? String.fromCodePoint(n) : m }
-    if (k.startsWith('#')) { const n = parseInt(k.slice(1), 10); return Number.isFinite(n) ? String.fromCodePoint(n) : m }
+    if (k.startsWith('#x')) { const n = parseInt(k.slice(2), 16); return n <= 0x10ffff ? String.fromCodePoint(n) : m }
+    if (k.startsWith('#')) { const n = parseInt(k.slice(1), 10); return n <= 0x10ffff ? String.fromCodePoint(n) : m }
     return m
   })
 }

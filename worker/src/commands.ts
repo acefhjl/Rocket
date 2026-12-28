@@ -196,6 +196,12 @@ export class Commands {
     this.ended.delete(job)
   }
 
+  /** "Delete all my data": what long commands printed goes too. */
+  async wipe() {
+    for (const job of [...this.left.keys()]) this.end(job)
+    await fs.promises.rm(this.o.logDir, { recursive: true, force: true })
+  }
+
   private track(job: string, r: Running) { this.left.set(job, (this.left.get(job) ?? new Set()).add(r)) }
   private untrack(job: string, r: Running) { this.left.get(job)?.delete(r) }
 }

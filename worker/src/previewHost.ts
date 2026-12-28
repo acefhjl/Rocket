@@ -19,6 +19,8 @@ export interface PreviewHost {
   /** Builds the app for publishing and returns the site's files. */
   exportSite?(slug: string, base: string): Promise<{ built: boolean; files: { path: string; b64: string }[] }>
   pause(slug: string): Promise<void>
+  /** Stops every preview and removes what they left on this computer. */
+  wipe?(): Promise<void>
   url(slug: string): string | null
   /** The running preview's address on this computer, for the AI to check its own work (a Sprite). */
   localUrl?(slug: string): string | null
