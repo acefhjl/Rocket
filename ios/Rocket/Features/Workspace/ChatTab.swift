@@ -25,6 +25,9 @@ struct ChatTab: View {
     /// Sending while a run is going: Steer, Queue or Stop & send.
     @State private var choosingSend = LaunchOptions.screen == "workspace-steer"
 
+    /// How tall the chat is, and how much of it is below what's on screen.
+    private struct Grown: Equatable { var height: CGFloat; var below: CGFloat }
+
     private var slug: String { project.slug }
     private var idle: Bool { model.buildComputer.runningJob[slug] == nil }
 
@@ -50,12 +53,12 @@ struct ChatTab: View {
                         nearBottom = distance < 120
                     }
                 }
-                .background {
-                    // The live card grows: stay with it if the owner is at the bottom.
-                    LiveFollow(slug: slug) {
-                        guard nearBottom, !userScrolling else { return }
-                        proxy.scrollTo("chatBottom", anchor: .bottom)
-                    }
+                .onScrollGeometryChange(for: Grown.self) { g in
+                    Grown(height: g.contentSize.height, below: g.contentSize.height - g.visibleRect.maxY)
+                } action: { old, new in
+                    // The live card grew (a new part, its steps opened): stay at the end if the owner was there.
+                    guard !idle, new.height > old.height + 1, old.below < 120, !userScrolling else { return }
+                    proxy.scrollTo("chatBottom", anchor: .bottom)
                 }
                 .onChange(of: model.visibleThread(slug).count) { old, new in
                     // A new message scrolls into view only if the owner was already at the bottom and isn't scrolling.
@@ -215,7 +218,7 @@ struct ChatTab: View {
             if !idle, model.canNotify == false {
                 DockNote(ic: "bell", text: "Notifications are off, so Rocket can’t tell you when it’s done.", color: .need, action: "Turn on", run: { model.openAlertSettings() })
                     .accessibilityIdentifier("notificationsOff")
-            } else if !idle, model.alerts?.on == false, !model.alertHintDone {
+            } else if !idle, model.alerts?.on == false, !model.alertHintDone, model.newer == nil || model.newerHidden == model.newer?.build {
                 DockNote(ic: "bell", text: "Hear when it’s done, also with Rocket closed", action: "Turn on", run: { model.alertHintDone = true; model.openAlertSettings() },
                          hide: { model.alertHintDone = true })
                     .accessibilityIdentifier("alertHint")
@@ -842,21 +845,7 @@ private struct RunSteps: View {
     let run: LiveRunState
     var body: some View {
         let items = run.steps.shown
-        if !items.isEmpty { StepBox(items: items.map { .init(id: "\($0.id)", step: $0.step) }, live: run) }
-    }
-}
-
-/// Watches the live card grow. A view of its own: only this is worked out again for every word, not the whole chat.
-private struct LiveFollow: View {
-    let slug: String
-    let grew: () -> Void
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        let bc = model.buildComputer, run = bc.runningJob[slug].flatMap { bc.runs[$0] }
-        let tick = (run?.steps.items.count ?? 0) * 1000 + (run?.thought.count ?? 0) / 120 + (run?.progress?.parts.count ?? 0) * 7
-        Color.clear.onChange(of: tick) { _, _ in grew() }
-            .onChange(of: run?.now.text) { _, _ in grew() }
+        if !items.isEmpty { StepBox(items: items.map { .init(id: "\($0.id)", step: $0.step) }, live: run, maxHeight: 300) }
     }
 }
 

@@ -135,7 +135,7 @@ struct PlanTab: View {
                     PulseRing(pulse: s.pulse, size: 19).frame(width: 24)
                     Text(m.title).tkFont(17).foregroundStyle(Color.ink).multilineTextAlignment(.leading)
                     Spacer(minLength: 8)
-                    Text(s.word).tkFont(15.5).foregroundStyle(s.pulse.color).lineLimit(1).fixedSize()
+                    Text(s.word).tkFont(15.5, weight: s.pulse == .busy ? .semibold : .regular).foregroundStyle(s.pulse == .busy ? Color.ink : s.pulse.color).lineLimit(1).fixedSize()
                 }
                 .padding(.horizontal, 16).padding(.vertical, 8).frame(minHeight: 54).contentShape(Rectangle())
             }
@@ -168,7 +168,7 @@ struct PlanTab: View {
         case .inProgress:
             if busy, m.id == building { return model.openQuestions(slug).isEmpty ? (.busy, "Building") : (.need, "Needs you") }
             if let spec = model.specs[m.id], let next = spec.nextToApprove, spec.text[next] != nil { return (.need, "Needs you") }
-            return (.need, "Started")
+            return (.next, "Started")
         case .pending: return steps.first { $0.status == .pending }?.id == m.id ? (.next, "Next") : (.next, "Later")
         }
     }
