@@ -37,27 +37,41 @@ struct StepBox: View {
     /// The run that's going, for the thought that's coming in right now.
     var live: LiveRunState? = nil
     var maxHeight: CGFloat = 360
-    @State private var height: CGFloat = 0
     @Environment(Appearance.self) private var appearance
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         let t = TK(scheme: scheme, appearance: appearance)
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                StepRows(items: items)
-                if let live { LiveThought(run: live) }
-            }
+        AtMost(height: maxHeight) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    StepRows(items: items)
+                    if let live { LiveThought(run: live) }
+                }
                 .padding(16)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+            }
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .defaultScrollAnchor(.bottom, for: .sizeChanges)
+            .scrollBounceBehavior(.basedOnSize)
         }
-        .defaultScrollAnchor(.bottom, for: .initialOffset)
-        .defaultScrollAnchor(.bottom, for: .sizeChanges)
-        .scrollBounceBehavior(.basedOnSize)
-        .frame(height: min(max(height, 1), maxHeight))
         .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(Color.line, lineWidth: 1))
+    }
+}
+
+/// As tall as what's in it, up to this much; a list scrolls from there. Known at once: measuring it first and growing a
+/// moment later made the chat jump, and left the newest step below the edge.
+struct AtMost: Layout {
+    var height: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let ideal = subviews.first?.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil)) ?? .zero
+        return CGSize(width: proposal.width ?? ideal.width, height: min(ideal.height, height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
     }
 }
 

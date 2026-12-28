@@ -217,6 +217,18 @@ final class ScreenshotTests: XCTestCase {
         XCTAssertTrue(every.isHittable, "The way to close them went out of sight: \(every.frame)")
     }
 
+    /// Coming into the chat with the steps open: it starts at the newest one, not above the list.
+    func testOpenStepsStartAtTheNewest() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo", "-appearance", "dark", "-screen", "workspace-steps"]
+        app.launch()
+        let newest = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'It builds. Next'")).firstMatch
+        XCTAssertTrue(newest.waitForExistence(timeout: 20))
+        sleep(2)
+        XCTAssertTrue(newest.isHittable, "Out of sight: \(newest.frame)")
+        XCTAssertLessThan(newest.frame.maxY, app.descendants(matching: .any)["chatField"].firstMatch.frame.minY)
+    }
+
     /// Typing, and the clock of a run that's going, draw no message again: on a long chat that made Rocket slow.
     func testTypingDrawsNoMessageAgain() {
         let app = XCUIApplication()
