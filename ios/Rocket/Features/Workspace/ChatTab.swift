@@ -1,6 +1,15 @@
 import SwiftUI
 import RocketCore
 
+/// What's being written: the words, photos and files of the next message. An object of its own, which only the message box
+/// reads: as part of the chat, every letter typed drew every message again, and on a long chat that made Rocket slow.
+@MainActor
+@Observable
+final class ChatDraft {
+    var text = ""
+    var attachments: [Attachment] = []
+}
+
 /// The chat with Rocket about one app.
 struct ChatTab: View {
     let project: Project
@@ -9,8 +18,8 @@ struct ChatTab: View {
     @Environment(AppModel.self) private var model
     @Environment(Appearance.self) private var appearance
     @Environment(\.colorScheme) private var scheme
-    @State private var draft = ""
-    @State private var attachments: [Attachment] = []
+    /// Nothing in `body` reads what's in it (see ChatDraft).
+    @State private var box = ChatDraft()
     @State private var skill: String?
     @State private var goBackTo: ChatMessage?
     /// Edit: the message being rewritten (sent in its place), what went with it that isn't on this phone any more, and
@@ -82,7 +91,10 @@ struct ChatTab: View {
                     proxy.scrollTo("demo-long", anchor: .center)
                 }
         }
-        .floatingBar(.bottom) { dock.environment(\.colorScheme, scheme) }
+        .floatingBar(.bottom) {
+            ChatDock(box: box, slug: slug, editing: editing?.id, idle: idle, pick: { skill = $0; box.text = "" }, send: submit, notes: notes)
+                .environment(\.colorScheme, scheme)
+        }
         .alert("Rocket is still working", isPresented: $choosingSend) {
             Button("Tell it now") { send { text, photos, files in await model.steer(slug, text: text, images: photos, files: files) } }
             Button("Send when it's done") { send { text, photos, files in model.queueChat(slug, text: text, images: photos, files: files) } }
@@ -104,9 +116,9 @@ struct ChatTab: View {
         }
         .overlay { if model.busy { ProgressView().padding(20).rocketGlass(RoundedRectangle(cornerRadius: 20, style: .continuous), interactive: false) } }
         .onAppear {
-            if model.demo, LaunchOptions.screen == "workspace-skills" { draft = "/" }
-            if model.demo, LaunchOptions.screen == "workspace-markup", attachments.isEmpty {
-                draft = "Make this button bigger"
+            if model.demo, LaunchOptions.screen == "workspace-skills" { box.text = "/" }
+            if model.demo, LaunchOptions.screen == "workspace-markup", box.attachments.isEmpty {
+                box.text = "Make this button bigger"
                 let size = CGSize(width: 390, height: 700)
                 let img = UIGraphicsImageRenderer(size: size).image { ctx in
                     UIColor(white: 0.1, alpha: 1).setFill(); ctx.fill(CGRect(origin: .zero, size: size))
@@ -116,11 +128,11 @@ struct ChatTab: View {
                     UIBezierPath(roundedRect: CGRect(x: 140, y: 600, width: 110, height: 36), cornerRadius: 18).fill()
                     ("Scores" as NSString).draw(at: CGPoint(x: 24, y: 60), withAttributes: [.font: UIFont.boldSystemFont(ofSize: 30), .foregroundColor: UIColor.white])
                 }
-                attachments = [Composer.attachment(jpeg: img.jpegData(compressionQuality: 0.8) ?? Data(), image: img)]
+                box.attachments = [Composer.attachment(jpeg: img.jpegData(compressionQuality: 0.8) ?? Data(), image: img)]
             }
-            if model.demo, LaunchOptions.screen == "workspace-photos", attachments.isEmpty {
-                draft = "Make the header match these"
-                attachments = [UIColor.systemTeal, .systemOrange, .systemPurple].map { c in
+            if model.demo, LaunchOptions.screen == "workspace-photos", box.attachments.isEmpty {
+                box.text = "Make the header match these"
+                box.attachments = [UIColor.systemTeal, .systemOrange, .systemPurple].map { c in
                     let img = UIGraphicsImageRenderer(size: CGSize(width: 120, height: 120)).image { ctx in
                         c.setFill(); ctx.fill(CGRect(x: 0, y: 0, width: 120, height: 120))
                     }
@@ -185,26 +197,6 @@ struct ChatTab: View {
 
     // MARK: Above and in the message box
 
-    @ViewBuilder private var dock: some View {
-        VStack(spacing: 8) {
-            if draft.hasPrefix("/") {
-                SkillPicker(query: String(draft.dropFirst())) { picked in skill = picked; draft = "" }
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-            notes
-            if model.signInEnded {
-                SignInEndedCard()
-            } else {
-                Composer(draft: $draft, attachments: $attachments, placeholder: model.planMode[slug] == true ? "Plan a change" : "Ask for a change",
-                         canSend: !draft.hasPrefix("/"), slug: slug, writing: editing?.id,
-                         stop: idle ? nil : { Task { await model.stopChat(slug: slug) } }, send: submit)
-            }
-        }
-        .padding(.horizontal, 14).padding(.top, 6)
-        .animation(.smooth(duration: 0.25), value: draft.hasPrefix("/"))
-        .launchBar(from: .bottom)
-    }
-
     /// What matters for the next message, each as one quiet line.
     @ViewBuilder private var notes: some View {
         let milestone = model.roadmap(for: slug).milestones.first { $0.id == openMilestoneId }
@@ -249,26 +241,26 @@ struct ChatTab: View {
     }
 
     private func submit() {
-        let text = draft
+        let text = box.text
         // While it's working: tell it now, send this later, or stop and send.
         if !idle, editing == nil { choosingSend = true; return }
         if let edited = editing {
-            let photos = attachments.photos, files = attachments.files, gone = earlier
+            let photos = box.attachments.photos, files = box.attachments.files, gone = earlier
             stopEditing()
             nearBottom = true
             Task { await model.editAndResend(slug, message: edited, text: text, images: photos, files: files, earlier: gone) }
             return
         }
-        let use = skill, photos = attachments.photos, files = attachments.files
-        draft = ""; skill = nil; attachments = []
+        let use = skill, photos = box.attachments.photos, files = box.attachments.files
+        box.text = ""; skill = nil; box.attachments = []
         nearBottom = true
         Task { await model.sendChat(text, slug: slug, milestoneId: openMilestoneId, skill: use, images: photos, files: files) }
     }
 
     /// Clears the chat bar and hands its text and files to `action`.
     private func send(_ action: @escaping (String, [Data], [PickedFile]) async -> Void) {
-        let text = draft, photos = attachments.photos, files = attachments.files
-        draft = ""; attachments = []
+        let text = box.text, photos = box.attachments.photos, files = box.attachments.files
+        box.text = ""; box.attachments = []
         Task { await action(text, photos, files) }
     }
 
@@ -280,15 +272,15 @@ struct ChatTab: View {
 
     /// The message goes back into the box, with its photos and files.
     private func edit(_ m: ChatMessage) {
-        if editing == nil { before = (draft, attachments) }
+        if editing == nil { before = (box.text, box.attachments) }
         editing = m
-        draft = OwnerWords.typed(m.text)
-        attachments = []; earlier = []
+        box.text = OwnerWords.typed(m.text)
+        box.attachments = []; earlier = []
         Task {
             let sent = await SentPhotos.again(m)
             guard editing?.id == m.id else { return }
-            attachments = sent.photos.compactMap { d in UIImage(data: d).map { Composer.attachment(jpeg: d, image: $0) } }
-                + sent.files.map { Attachment(jpeg: Data(), thumb: UIImage(), file: $0) } + attachments
+            box.attachments = sent.photos.compactMap { d in UIImage(data: d).map { Composer.attachment(jpeg: d, image: $0) } }
+                + sent.files.map { Attachment(jpeg: Data(), thumb: UIImage(), file: $0) } + box.attachments
             earlier = sent.missing
         }
     }
@@ -296,8 +288,8 @@ struct ChatTab: View {
     /// The box as it was before Edit.
     private func stopEditing() {
         editing = nil; earlier = []
-        draft = before?.draft ?? ""
-        attachments = before?.attachments ?? []
+        box.text = before?.draft ?? ""
+        box.attachments = before?.attachments ?? []
         before = nil
     }
 
@@ -319,6 +311,39 @@ struct ChatTab: View {
 
     /// How much of the model's memory this chat uses (the AI service's own count when there is one).
     private var fraction: Double? { model.contextFraction(slug) }
+}
+
+/// The message box and what stands above it.
+private struct ChatDock<Notes: View>: View {
+    @Bindable var box: ChatDraft
+    let slug: String
+    let editing: String?
+    let idle: Bool
+    let pick: (String) -> Void
+    let send: () -> Void
+    let notes: Notes
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let skills = box.text.hasPrefix("/")
+        VStack(spacing: 8) {
+            if skills {
+                SkillPicker(query: String(box.text.dropFirst()), pick: pick)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            notes
+            if model.signInEnded {
+                SignInEndedCard()
+            } else {
+                Composer(draft: $box.text, attachments: $box.attachments, placeholder: model.planMode[slug] == true ? "Plan a change" : "Ask for a change",
+                         canSend: !skills, slug: slug, writing: editing,
+                         stop: idle ? nil : { Task { await model.stopChat(slug: slug) } }, send: send)
+            }
+        }
+        .padding(.horizontal, 14).padding(.top, 6)
+        .animation(.smooth(duration: 0.25), value: skills)
+        .launchBar(from: .bottom)
+    }
 }
 
 /// One quiet line above the message box, with at most one thing to tap.
@@ -408,8 +433,7 @@ struct CodeBlock: View {
     }
 }
 
-/// Equatable, so a letter typed in the message box or a step coming in doesn't draw every message again: on a long chat that
-/// was most of what made Rocket slow (27 December). What a row reads from the model still redraws it by itself.
+/// Equatable, so a row whose message is the same isn't drawn again. What it reads from the model still redraws it by itself.
 struct MessageRow: View, Equatable {
     let message: ChatMessage
     var slug: String = ""

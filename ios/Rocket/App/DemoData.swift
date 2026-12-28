@@ -43,6 +43,15 @@ extension AppModel {
         buildComputer.jobStarted["demo-job"] = Date().addingTimeInterval(-minutes * 60)
         buildComputer.jobTitles["demo-job"] = title
         buildComputer.runs["demo-job"] = run
+        // For the test that the chat stays still meanwhile: thinking comes in word by word, and now and then a step.
+        guard LaunchOptions.args.contains("-countRows") else { return }
+        Task {
+            for i in 1... {
+                try? await Task.sleep(for: .seconds(0.1))
+                run.thought += "word \(i) "
+                if i % 20 == 0 { run.thought = ""; run.steps.add(ChatStep(kind: "tool", name: "read_file", ok: true, target: "file\(i).ts"), no: steps.count + i / 20) }
+            }
+        }
     }
 
     func loadDemo() {

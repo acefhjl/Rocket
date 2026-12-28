@@ -229,7 +229,7 @@ final class ScreenshotTests: XCTestCase {
         XCTAssertLessThan(newest.frame.maxY, app.descendants(matching: .any)["chatField"].firstMatch.frame.minY)
     }
 
-    /// Typing, and the clock of a run that's going, draw no message again: on a long chat that made Rocket slow.
+    /// Typing, the AI's thinking, its steps and the clock draw no message again: on a long chat that made Rocket slow.
     func testTypingDrawsNoMessageAgain() {
         let app = XCUIApplication()
         app.launchArguments = ["-demo", "-appearance", "dark", "-screen", "workspace-answers", "-countRows"]
