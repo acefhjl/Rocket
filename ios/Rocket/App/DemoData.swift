@@ -32,6 +32,19 @@ extension AppModel {
         }
     }
 
+    /// A run that's going, as it looks some minutes in.
+    private func demoRun(_ title: String, minutes: Double, now: String, for secs: Double, steps: [ChatStep], progress: RunProgress? = nil) {
+        let run = LiveRunState()
+        for (i, s) in steps.enumerated() { run.steps.add(s, no: i) }
+        run.now = RunNow(text: now, since: Date().addingTimeInterval(-secs))
+        run.progress = progress
+        run.tellsNow = true
+        buildComputer.runningJob["club-scores"] = "demo-job"
+        buildComputer.jobStarted["demo-job"] = Date().addingTimeInterval(-minutes * 60)
+        buildComputer.jobTitles["demo-job"] = title
+        buildComputer.runs["demo-job"] = run
+    }
+
     func loadDemo() {
         user = GitHubUser(login: "2c2bhdhw9z-cell", id: 1, name: "Ben", avatarUrl: nil)
         token = GitHubToken(accessToken: "demo", kind: "app")
@@ -101,23 +114,41 @@ extension AppModel {
                         text: "Got it. I've looked around and written a plan in five pieces, starting with the scoreboard."),
         ]
         // Home and the chat show Club Scores building, with its live lines (the screens' building state).
-        if ["home", "apps", "workspace", "workspace-model-menu"].contains(LaunchOptions.screen ?? "") {
-            buildComputer.runningJob["club-scores"] = "demo-job"
+        if ["home", "apps", "workspace", "workspace-model-menu", "workspace-steps", "workspace-newer"].contains(LaunchOptions.screen ?? "") {
+            demoRun("Add player stats pages", minutes: 11, now: "Checking the player page on an iPhone", for: 4 * 60, steps: DemoData.steps,
+                    progress: RunProgress(now: "Building the player pages", parts: [
+                        RunPart("Read the saved matches", .done), RunPart("Work out goals and assists", .done), RunPart("Player pages", .doing),
+                        RunPart("Link them from the scoreboard"), RunPart("Try it all on an iPhone"),
+                    ]))
             buildComputer.buildJobs.insert("demo-job")
-            buildComputer.jobTitles["demo-job"] = "Add player stats pages"
-            buildComputer.events["club-scores"] = [
-                "Read the saved matches", "Worked out goals and assists", "Writing src/PlayerPage.tsx",
-            ].map { WorkerEvent(type: "text", text: $0, jobId: "demo-job") }
+            UserDefaults.standard.set(LaunchOptions.screen == "workspace-steps" ? "yes" : "", forKey: "stepsOpen")
+            if LaunchOptions.screen == "workspace-newer" { buildComputer.offline = true }
             threads["club-scores"]! += [
                 ChatMessage(threadId: "club-scores", parentId: nil, role: .owner, provenance: .owner, text: "Build the player stats next."),
             ]
         }
+        // A long run, asked about twice along the way: the first answer is there, the second is on its way.
+        if ["workspace-answers", "roadmap-running"].contains(LaunchOptions.screen ?? "") {
+            demoRun("Continue building Club Scores", minutes: 94, now: "Testing the league table on an iPhone", for: 7 * 60, steps: DemoData.steps,
+                    progress: RunProgress(now: "Fixing the order of teams with the same points", parts: [
+                        RunPart("Scoreboard", .done), RunPart("Add a match", .done), RunPart("Player stats", .done), RunPart("Member logins", .done), RunPart("League table", .doing),
+                        RunPart("Share a result"), RunPart("Old seasons"), RunPart("Dark mode"), RunPart("The finished app as a file"),
+                    ]))
+            UserDefaults.standard.set("", forKey: "stepsOpen")
+            threads["club-scores"]! += [
+                ChatMessage(threadId: "club-scores", parentId: nil, role: .owner, provenance: .owner, text: "Continue and do everything that’s left"),
+                ChatMessage(threadId: "club-scores", parentId: nil, role: .owner, provenance: .owner, text: "Steering: how far are you?"),
+                ChatMessage(threadId: "club-scores", parentId: nil, role: .assistant, provenance: .agent,
+                            text: "Four of nine parts are done: the scoreboard, adding matches, player stats and logins. I’m on the league table now. Teams with the same points swapped places, that’s what I’m fixing.", aside: true),
+                ChatMessage(threadId: "club-scores", parentId: nil, role: .owner, provenance: .owner, text: "Steering: will the old seasons be in there too?"),
+            ]
+            for i in [2, 3, 4] { roadmaps["club-scores"]?.milestones[i].status = .inProgress }
+            roadmaps["club-scores"]?.milestones[4].title = "League table"
+        }
         // A message with a photo that Rocket is working on: it can be edited meanwhile.
         if ["workspace-edit", "workspace-editing"].contains(LaunchOptions.screen ?? ""),
            let table = DemoData.canvas.items.first(where: { $0.id == "demo-table" }), let shot = DemoData.canvasPicture(table) {
-            buildComputer.runningJob["club-scores"] = "demo-job"
-            buildComputer.jobTitles["demo-job"] = "Match the league table"
-            buildComputer.events["club-scores"] = [WorkerEvent(type: "text", text: "Looking at your picture", jobId: "demo-job")]
+            demoRun("Match the league table", minutes: 1, now: "Looking at your picture", for: 20, steps: Array(DemoData.steps.prefix(3)))
             threads["club-scores"] = [
                 ChatMessage(threadId: "club-scores", parentId: nil, role: .owner, provenance: .owner, text: "Add a league table"),
                 ChatMessage(threadId: "club-scores", parentId: nil, role: .assistant, provenance: .agent, text: "The league table is on the first screen now, under the scoreboard.", workedMs: 95_000, title: "Add a league table"),
@@ -144,15 +175,16 @@ extension AppModel {
                 ChatMessage(id: "demo-unfinished", threadId: "club-scores", parentId: nil, role: .assistant, provenance: .agent,
                             text: "The scoreboard, the league table, player pages and settings work together in one app now, and all 34 tests pass.\n\nMember logins and sharing a result aren’t built yet.",
                             steps: added, workedMs: 8_100_000, files: [ChatFile(id: "demo-ipa", name: "ClubScores-5.ipa", size: 776_000)], title: "Finish the whole plan",
-                            ending: "unfinished", left: "Member logins and sharing a result"),
+                            ending: "unfinished", left: "Member logins and sharing a result",
+                            parts: [RunPart("Scoreboard", .done), RunPart("League table", .done), RunPart("Player pages", .done), RunPart("Settings", .done), RunPart("Member logins"), RunPart("Share a result")]),
             ]
             if LaunchOptions.screen == "workspace-iphone-app" { iphoneOnly = ["club-scores"] }
             if LaunchOptions.screen == "workspace-no-alerts" {
-                buildComputer.runningJob["club-scores"] = "demo-job"
-                buildComputer.jobTitles["demo-job"] = "Add member logins"
-                buildComputer.events["club-scores"] = [WorkerEvent(type: "text", text: "Writing src/Login.tsx", jobId: "demo-job")]
+                demoRun("Add member logins", minutes: 2, now: "Making the login page", for: 40, steps: Array(DemoData.steps.prefix(3)))
             }
         }
+        if ["workspace-newer", "settings-newer"].contains(LaunchOptions.screen ?? "") { newer = NewerVersion(build: 412, url: NewerVersion.download) }
+        if LaunchOptions.screen == "settings" { newerLooked = Date() }
         if LaunchOptions.screen == "workspace-stay-awake" { StayAwake.shared.working = true }
         if LaunchOptions.args.contains("-heartbeat") { Self.heartbeat() }
         if LaunchOptions.screen == "workspace-steer" {
@@ -356,4 +388,18 @@ extension FlyCatalog {
         c.logo = "vilao"
         return c
     }()
+}
+
+extension DemoData {
+    /// What a run did so far: said what it was for, or (from an older computer) only the command; with details to open, and without.
+    static let steps: [ChatStep] = [
+        ChatStep(kind: "thought", text: "The matches are saved already, so the player pages can be worked out from those."),
+        ChatStep(kind: "tool", name: "read_file", ok: true, target: "src/matches.ts", about: "Read how matches are saved", input: "src/matches.ts", output: "export type Match = { home: string; away: string; score: [number, number] }"),
+        ChatStep(kind: "tool", name: "bash", ok: true, target: "npm test -- stats", about: "Tested the goals and assists", input: "npm test -- stats", output: "12 tests passed"),
+        ChatStep(kind: "tool", name: "write_file", ok: true, target: "src/PlayerPage.tsx", about: "Wrote the player page"),
+        ChatStep(kind: "note", text: "Goals and assists come out right for all 34 saved matches. Now the page itself."),
+        ChatStep(kind: "tool", name: "bash", ok: false, target: "cd ClubScores; cat package.json; npm run build", input: "cd ClubScores; cat package.json; npm run build", output: "error: PlayerPage isn’t exported"),
+        ChatStep(kind: "tool", name: "edit_file", ok: true, target: "src/PlayerPage.tsx", about: "Fixed the name of the page"),
+        ChatStep(kind: "thought", text: "It builds. Next I’ll open it on an iPhone and look at the longest name."),
+    ]
 }

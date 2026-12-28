@@ -5,7 +5,7 @@ import Foundation
 public enum WorkTitle {
     /// While a run is going, its own title and never the last one's. Afterwards, what the newest reply was about.
     public static func current(running: Bool, live: String?, chat: [ChatMessage]) -> String? {
-        let title = running ? live : chat.last { $0.role == .assistant }?.title
+        let title = running ? live : chat.last { $0.role == .assistant && $0.aside != true }?.title
         return title.flatMap { $0.isEmpty ? nil : $0 }
     }
 

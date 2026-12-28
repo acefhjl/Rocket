@@ -96,6 +96,12 @@ final class AppModel {
     var settingsPage: SettingsRoute?
     /// Whether alerts arrive with Rocket closed (AppModel+Alerts.swift). Nil until the computer said.
     var alerts: AlertSetup? = LaunchOptions.demo ? AlertSetup(on: LaunchOptions.screen == "settings-notifications-on") : AlertSetup.saved { didSet { AlertSetup.saved = alerts } }
+    /// A Rocket newer than this one is out (AppModel+Newer.swift).
+    var newer: NewerVersion?
+    /// When Rocket last heard which version is the newest; nil until it did.
+    var newerLooked: Date?
+    /// The owner closed the line about this one.
+    var newerHidden: Int?
     /// Whether iOS lets Rocket show notifications; nil until the owner was asked.
     var canNotify: Bool? = LaunchOptions.screen == "workspace-no-alerts" ? false : LaunchOptions.demo ? true : nil
     /// The owner closed the line about alerts with Rocket closed.
@@ -1090,6 +1096,14 @@ final class AppModel {
         _ = try? await buildComputer.call("POST", "/jobs/\(job)/stop")
     }
 
+    /// The AI answered a message that was sent while it worked: in the chat, where it stays. (27 Dec: four questions, no answer.)
+    func answered(_ slug: String, job: String, id: String?, text: String) {
+        let key = jobThreads[job] ?? chatKey(slug), id = id ?? UUID().uuidString.lowercased()
+        guard !text.isEmpty, threads[key]?.contains(where: { $0.id == id }) != true else { return }
+        threads[key, default: []].append(ChatMessage(id: id, threadId: key, parentId: threads[key]?.last?.id, role: .assistant, provenance: .agent,
+                                                     text: SecretScrubber.scrub(text), aside: true))
+    }
+
     /// Called by the build computer when a change finishes or fails.
     func finishChat(slug: String, event: WorkerEvent) {
         // A run ended by deleting its app: its chat must not come back on this phone.
@@ -1102,7 +1116,7 @@ final class AppModel {
         let reply = ChatMessage(id: event.replyId ?? UUID().uuidString.lowercased(), threadId: key, parentId: list.last?.id, role: .assistant, provenance: .agent,
                                 text: SecretScrubber.scrub(text), commitSha: event.commitSha,
                                 steps: event.steps, workedMs: event.workedMs, files: event.files, title: event.title,
-                                ending: event.ending, left: event.left)
+                                ending: event.ending, left: event.left, parts: event.parts)
         // The same reply read back again (after a reconnect, or already loaded from rocket-data) replaces itself.
         list.removeAll { $0.id == reply.id }
         if event.commitSha != nil, !RunOutcome.madeNewVersion(commitSha: event.commitSha, tools: runTools.removeValue(forKey: event.jobId) ?? [], appChanged: event.appChanged) {

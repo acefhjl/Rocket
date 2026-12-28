@@ -42,6 +42,7 @@ struct RocketApp: App {
                     if phase == .background { ChatStore.shared.flush() }
                     // Notifications may have been switched on or off in the iPhone's settings meanwhile.
                     if phase == .active { Task { await Notifier.shared.look() } }
+                    if phase == .active { Task { await model.lookForNewer() } }
                     // Back from approving in Safari: ask GitHub for the token right away.
                     if phase == .active { model.checkSignInNow() }
                     // The GitHub sign-in lasts 8 hours: renew it before anything here needs it.

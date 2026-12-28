@@ -28,12 +28,6 @@ struct ChatTab: View {
     private var slug: String { project.slug }
     private var idle: Bool { model.buildComputer.runningJob[slug] == nil }
 
-    /// Changes as the running job's steps come in (a new step, or about two more lines of thinking).
-    private var liveTick: Int {
-        let evs = model.buildComputer.events[slug] ?? []
-        return evs.count * 1000 + (evs.last?.text.count ?? 0) / 120
-    }
-
     var body: some View {
         ScrollViewReader { proxy in
             messages
@@ -56,10 +50,12 @@ struct ChatTab: View {
                         nearBottom = distance < 120
                     }
                 }
-                .onChange(of: liveTick) { _, _ in
-                    // The live steps grow (thinking streams in): stay with them if the owner is at the bottom.
-                    guard nearBottom, !userScrolling else { return }
-                    proxy.scrollTo("chatBottom", anchor: .bottom)
+                .background {
+                    // The live card grows: stay with it if the owner is at the bottom.
+                    LiveFollow(slug: slug) {
+                        guard nearBottom, !userScrolling else { return }
+                        proxy.scrollTo("chatBottom", anchor: .bottom)
+                    }
                 }
                 .onChange(of: model.visibleThread(slug).count) { old, new in
                     // A new message scrolls into view only if the owner was already at the bottom and isn't scrolling.
@@ -145,7 +141,9 @@ struct ChatTab: View {
             // appear, which made the messages jump up and down.
             VStack(alignment: .leading, spacing: 6) {
                 let msgs = model.visibleThread(slug)
-                let lastReply = msgs.last(where: { $0.role == .assistant })?.id
+                let lastReply = msgs.last(where: { $0.role == .assistant && $0.aside != true })?.id
+                // Sent while it works and not answered yet.
+                let waiting = idle ? [] : Set(msgs.suffix(from: (msgs.lastIndex { $0.role == .assistant } ?? -1) + 1).filter { $0.text.hasPrefix(OwnerWords.along) }.map(\.id))
                 let lastVersion = msgs.last(where: { $0.commitSha != nil && !model.notVersions.contains($0.id) })?.id
                 if model.chats(slug).count > 1, let title = model.currentChat(slug)?.title {
                     Text(title).tkFont(14.5).foregroundStyle(Color.faint).frame(maxWidth: .infinity).padding(.bottom, 6)
@@ -157,7 +155,7 @@ struct ChatTab: View {
                         .frame(maxWidth: .infinity)
                 }
                 ForEach(msgs) { m in
-                    MessageRow(message: m, slug: slug, canGoBack: model.currentChat(slug)?.isFork != true,
+                    MessageRow(message: m, slug: slug, canGoBack: model.currentChat(slug)?.isFork != true, waiting: waiting.contains(m.id),
                                fork: { Task { await model.forkChat(slug, from: m) } },
                                goBack: { goBackTo = m },
                                edit: editAction(m),
@@ -165,6 +163,7 @@ struct ChatTab: View {
                                implement: m.id == lastReply ? implementAction(m) : nil,
                                carryOn: m.id == lastReply ? carryOnAction(m) : nil,
                                seeIt: m.id == lastVersion && !model.iphoneOnly.contains(slug) ? { show(.preview) } : nil)
+                        .equatable()
                         .id(m.id)
                 }
                 if !idle { WorkingCard(slug: slug) }
@@ -202,6 +201,7 @@ struct ChatTab: View {
     @ViewBuilder private var notes: some View {
         let milestone = model.roadmap(for: slug).milestones.first { $0.id == openMilestoneId }
         VStack(spacing: 2) {
+            if let newer = model.newer, model.newerHidden != newer.build, !model.signInEnded { NewerNote(newer: newer) }
             if let w = model.quietWarning, !model.signInEnded, idle {
                 DockNote(ic: "fuel", text: w, color: .need, action: "Fuel", run: { model.fuelOpen = true })
             }
@@ -400,10 +400,14 @@ struct CodeBlock: View {
     }
 }
 
-struct MessageRow: View {
+/// Equatable, so a letter typed in the message box or a step coming in doesn't draw every message again: on a long chat that
+/// was most of what made Rocket slow (27 December). What a row reads from the model still redraws it by itself.
+struct MessageRow: View, Equatable {
     let message: ChatMessage
     var slug: String = ""
     var canGoBack = true
+    /// Sent while the AI works, and not answered yet.
+    var waiting = false
     var fork: (() -> Void)? = nil
     var goBack: (() -> Void)? = nil
     /// Owner messages: rewrite and send again. Latest reply: ask again.
@@ -421,6 +425,12 @@ struct MessageRow: View {
     @State private var showSteps = false
 
     private static let bubble = RoundedRectangle(cornerRadius: 24, style: .continuous)
+
+    static func == (a: MessageRow, b: MessageRow) -> Bool {
+        a.message == b.message && a.slug == b.slug && a.canGoBack == b.canGoBack && a.waiting == b.waiting
+            && (a.edit == nil) == (b.edit == nil) && (a.regenerate == nil) == (b.regenerate == nil) && (a.implement == nil) == (b.implement == nil)
+            && (a.carryOn == nil) == (b.carryOn == nil) && (a.seeIt == nil) == (b.seeIt == nil)
+    }
 
     var body: some View {
         switch message.role {
@@ -451,7 +461,10 @@ struct MessageRow: View {
                     .contentShape(.contextMenuPreview, Self.bubble)
                     .contextMenu { menu }
             }
-            if steering { Text("Told it while it worked").tkFont(13).foregroundStyle(Color.faint).padding(.trailing, 12) }
+            if steering {
+                Text(waiting ? "Sent while it works. The answer comes here." : "Sent while it worked").tkFont(13).foregroundStyle(Color.soft).padding(.trailing, 12)
+                    .accessibilityIdentifier(waiting ? "waitingForAnswer" : "sentWhileWorking")
+            }
         }
         .padding(.leading, 60)
         .frame(maxWidth: .infinity, alignment: .trailing)
@@ -512,6 +525,10 @@ struct MessageRow: View {
                 ForEach(message.files ?? []) { FileCard(file: $0) }
                 // What it put on the Canvas, side by side.
                 if !placed.isEmpty { CanvasCards(slug: slug, placed: placed, message: message.id) }
+                // Where it got to, part by part, when it isn't all done.
+                if open, let parts = message.parts, parts.contains(where: { $0.state != .done }) {
+                    PartsList(parts: parts, running: false).padding(.vertical, 4)
+                }
                 if open, let left = message.left, !left.isEmpty {
                     Text("\(ending == .unfinished ? "Still open" : "Needs from you"): \(left)").tkFont(15).foregroundStyle(Color.need)
                         .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("stillOpen")
@@ -577,6 +594,11 @@ struct MessageRow: View {
         let out = makeRich(s)
         richCache.setObject(RichBox(out), forKey: s as NSString)
         return out
+    }
+
+    /// For words that are still coming in: not kept (each is different), and without looking for links.
+    static func plain(_ s: String) -> AttributedString {
+        (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(s)
     }
 
     private static func makeRich(_ s: String) -> AttributedString {
@@ -656,23 +678,18 @@ struct MessageRow: View {
 
 // MARK: Working on it
 
-/// Live progress of one change: a status line with the time, then the AI's steps as they happen (its thinking word by
-/// word, what it did) in a box that keeps the newest line in view. A question it's stuck on shows as a card.
+/// Live progress of one change: what it's called and for how long it has worked, then a card that says where it is.
+/// A question it's stuck on shows as a card of its own.
 struct WorkingCard: View {
     let slug: String
     @Environment(AppModel.self) private var model
-    @State private var folded = false
     /// What was asked and answered during this run.
     @State private var answers: [(id: UUID, question: String, answer: String)] = []
 
     var body: some View {
         let bc = model.buildComputer
         let job = bc.runningJob[slug]
-        let evs = (bc.events[slug] ?? []).filter { $0.jobId == job }
-        let items = Self.items(evs)
         let asks = model.openQuestions(slug).suffix(2)
-        // A phone step (reading a web page, the calendar) says what it's waiting on.
-        let now = evs.last.flatMap { $0.type == "phone_request" ? $0.text : nil }
         VStack(alignment: .leading, spacing: 8) {
             ForEach(answers, id: \.id) { a in
                 VStack(alignment: .leading, spacing: 2) {
@@ -683,19 +700,14 @@ struct WorkingCard: View {
                 .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(Color.line, lineWidth: 1))
                 .padding(.top, 14)
             }
-            Button { withAnimation(.smooth(duration: 0.25)) { folded.toggle() } } label: {
-                TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                    let secs = job.flatMap { bc.jobStarted[$0] }.map { " " + StepLines.duration(Int(max(0, ctx.date.timeIntervalSince($0)))) } ?? ""
-                    StatusLine(ic: "chat", title: model.workTitle(slug) ?? "Your request", word: asks.isEmpty ? model.state(of: slug).word + secs : "Needs you",
-                               pulse: asks.isEmpty ? .busy : .need, open: items.isEmpty ? nil : !folded)
-                }
-                .frame(minHeight: 28).contentShape(Rectangle())
+            TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                let secs = job.flatMap { bc.jobStarted[$0] }.map { " " + StepLines.duration(Int(max(0, ctx.date.timeIntervalSince($0)))) } ?? ""
+                StatusLine(ic: "chat", title: model.workTitle(slug) ?? "Your request", word: asks.isEmpty ? model.state(of: slug).word + secs : "Needs you",
+                           pulse: asks.isEmpty ? .busy : .need)
             }
-            .buttonStyle(.plain).allowsHitTesting(!items.isEmpty)
-            .accessibilityHint(folded ? "Shows what it's doing" : "Hides what it's doing")
+            .frame(minHeight: 28)
             .padding(.leading, 12).padding(.trailing, 6).padding(.top, 14)
-            if !folded, !items.isEmpty { StepBox(items: items) }
-            if let now, asks.isEmpty { Text(now).tkFont(15).foregroundStyle(Color.soft).padding(.leading, 12) }
+            if let job, let run = bc.runs[job] { RunCard(run: run, asking: !asks.isEmpty) }
             ForEach(Array(asks)) { ev in
                 QuestionCard(question: ev.text, options: [("Go ahead", "Rocket carries on with it."), ("Not now", "Rocket skips it and does the rest.")]) { i in
                     withAnimation(.smooth) { answers.append((ev.id, ev.text, i == 0 ? "Go ahead" : "Not now")) }
@@ -705,24 +717,146 @@ struct WorkingCard: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
+}
 
-    /// The live lines as steps: thoughts, tool steps, notes, and a build's "Step 2: …" lines.
-    static func items(_ evs: [WorkerEvent]) -> [StepRows.Item] {
-        evs.compactMap(item).filter { !StepLines.isBlank($0.step) }
+/// Where the run is: what it's doing now, how far it is, what's left. Every step it took is one tap away. On 27 December
+/// five and a half hours of work showed as a wall of commands that said none of this.
+struct RunCard: View {
+    let run: LiveRunState
+    /// It waits on an answer: nothing is being done right now.
+    var asking = false
+    /// Whether the steps are open: what the owner last chose, for every run. Before that they're open only while there's
+    /// no list of parts to look at.
+    @AppStorage("stepsOpen") private var choice = ""
+
+    var body: some View {
+        let parts = run.progress?.parts ?? []
+        let open = choice.isEmpty ? parts.isEmpty : choice == "yes"
+        VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 14) {
+                NowLines(run: run, asking: asking)
+                if !parts.isEmpty { PartsList(parts: parts, running: !asking) }
+                EveryStep(run: run, open: open) { withAnimation(.smooth(duration: 0.25)) { choice = open ? "no" : "yes" } }
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(Color.card))
+            if open { RunSteps(run: run).transition(.opacity) }
+        }
+    }
+}
+
+/// The two lines that answer "where is it at": the part it's on, and the step it's in with a clock that runs. Something
+/// always stands here, also while the AI thinks and when the computer can't be reached.
+private struct NowLines: View {
+    let run: LiveRunState
+    let asking: Bool
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let offline = model.buildComputer.offline
+        let step = run.now.text ?? (run.steps.items.isEmpty ? "Reading your message" : run.tellsNow ? "Thinking about what’s next" : "On the next step")
+        let head = run.progress?.now ?? step
+        VStack(alignment: .leading, spacing: 3) {
+            Text(head).tkFont(17, weight: .semibold).foregroundStyle(Color.ink).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("runNow")
+            if offline {
+                Text("Reconnecting to Rocket’s computer. It keeps working.").tkFont(15).foregroundStyle(Color.need)
+                    .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("reconnecting")
+            } else if asking {
+                Text("Waiting for your answer").tkFont(15).foregroundStyle(Color.need)
+            } else {
+                TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                    let time = StepLines.duration(Int(max(0, ctx.date.timeIntervalSince(run.now.since))))
+                    Text(head == step ? "For \(time)" : "\(step) · \(time)").tkFont(15).monospacedDigit().foregroundStyle(Color.soft)
+                        .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityIdentifier("runStep")
+            }
+        }
+        .accessibilityElement(children: .contain)
+    }
+}
+
+/// The parts of what was asked: a bar, how many are done, and each one with its state.
+struct PartsList: View {
+    let parts: [RunPart]
+    /// The part it's on turns only while something is really working on it.
+    var running = true
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 7) {
+                if parts.count <= 24 { SegmentBar(parts: parts.map { $0.state == .done ? 1 : $0.state == .doing ? 0.5 : 0 }) }
+                Text(RunProgress.count(parts) ?? "").tkFont(14.5, weight: .medium).monospacedDigit().foregroundStyle(Color.soft)
+                    .accessibilityIdentifier("runCount")
+            }
+            VStack(alignment: .leading, spacing: 9) {
+                ForEach(Array(RunProgress.rows(parts).enumerated()), id: \.offset) { _, row in
+                    switch row {
+                    case .finished(let n): line(.done, "\(n) parts done", Color.soft)
+                    case .part(let p): line(p.state == .done ? .done : p.state == .open ? .next : running ? .busy : .need, p.title, p.state == .doing ? Color.ink : Color.soft, strong: p.state == .doing)
+                    case .later(let n): line(.next, "\(n) more after that", Color.soft)
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private static func item(_ ev: WorkerEvent) -> StepRows.Item? {
-        let id = ev.id.uuidString
-        switch ev.type {
-        case "progress":
-            switch ev.kind {
-            case "thought": return .init(id: id, step: ChatStep(kind: "thought", text: ev.text))
-            case "tool": return .init(id: id, step: ChatStep(kind: "tool", name: ev.tool, ok: ev.ok, target: ev.target, input: ev.input, output: ev.output))
-            default: return .init(id: id, step: ChatStep(kind: "note", text: ev.text))
-            }
-        case "step": return .init(id: id, step: ChatStep(kind: "note", text: ev.text))
-        default: return nil
+    private func line(_ pulse: Pulse, _ words: String, _ color: Color, strong: Bool = false) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            PulseRing(pulse: pulse, size: 16).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 2.5 }
+            Text(words).tkFont(15, weight: strong ? .semibold : .regular).foregroundStyle(color).fixedSize(horizontal: false, vertical: true)
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(words + (pulse == .done ? ", done" : pulse == .next ? ", not started" : pulse == .need ? ", not finished" : ", working on it"))
+    }
+}
+
+/// "Every step (54)": opens and closes what it did, one by one.
+private struct EveryStep: View {
+    let run: LiveRunState
+    let open: Bool
+    let toggle: () -> Void
+
+    var body: some View {
+        let n = run.steps.shown.filter { $0.step.kind == "tool" }.count
+        if !run.steps.items.isEmpty {
+            Button(action: toggle) {
+                HStack(spacing: 6) {
+                    Text(open ? "Hide the steps" : n > 0 ? "Show every step (\(n))" : "Show its thinking").tkFont(14.5, weight: .medium).monospacedDigit()
+                    Image(ic: "go").icon(13).rotationEffect(.degrees(open ? 90 : 0))
+                    Spacer(minLength: 0)
+                }
+                .foregroundStyle(Color.soft).frame(minHeight: 32).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("everyStep")
+        }
+    }
+}
+
+/// The steps of the run that's going, with the thought that's coming in at the end.
+private struct RunSteps: View {
+    let run: LiveRunState
+    var body: some View {
+        let items = run.steps.shown
+        if !items.isEmpty { StepBox(items: items.map { .init(id: "\($0.id)", step: $0.step) }, live: run) }
+    }
+}
+
+/// Watches the live card grow. A view of its own: only this is worked out again for every word, not the whole chat.
+private struct LiveFollow: View {
+    let slug: String
+    let grew: () -> Void
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let bc = model.buildComputer, run = bc.runningJob[slug].flatMap { bc.runs[$0] }
+        let tick = (run?.steps.items.count ?? 0) * 1000 + (run?.thought.count ?? 0) / 120 + (run?.progress?.parts.count ?? 0) * 7
+        Color.clear.onChange(of: tick) { _, _ in grew() }
+            .onChange(of: run?.now.text) { _, _ in grew() }
     }
 }
 

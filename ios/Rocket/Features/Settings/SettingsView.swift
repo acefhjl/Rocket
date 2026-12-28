@@ -33,6 +33,8 @@ struct SettingsSheet: View {
     var body: some View {
         NavigationStack(path: $path) {
             list
+                // For the pictures of every screen: the line at the end.
+                .defaultScrollAnchor(LaunchOptions.screen == "settings-newer" ? .bottom : .top)
                 .pageHeader("Settings")
                 .background(Color.sheet)
                 .navigationDestination(for: SettingsRoute.self) { r in
@@ -125,7 +127,7 @@ struct SettingsSheet: View {
             VStack(spacing: 2) {
                 Button("Sign out") { confirmSignOut = true }.buttonStyle(SecondaryButtonStyle()).disabled(model.user == nil)
                 Button("Delete all my data") { showWipe = true }.buttonStyle(TextButtonStyle(tint: .bad)).accessibilityIdentifier("deleteAll")
-                Text("Rocket \(Self.info("CFBundleShortVersionString")) (\(Self.info("CFBundleVersion")))").tkFont(13).foregroundStyle(Color.faint)
+                version
             }
             .padding(.top, 8)
         }
@@ -159,6 +161,21 @@ struct SettingsSheet: View {
     }
 
     // MARK: What each row says
+
+    /// Which Rocket this is, and whether it's the newest one.
+    @ViewBuilder private var version: some View {
+        let short = Self.info("CFBundleShortVersionString"), build = Self.info("CFBundleVersion")
+        let name = "Rocket " + (short.hasSuffix(".\(build)") ? short : "\(short) (\(build))")
+        if let newer = model.newer {
+            VStack(spacing: 8) {
+                Text("\(name). A newer one is out: 1.0.\(newer.build).").tkFont(15).foregroundStyle(Color.need).multilineTextAlignment(.center)
+                Link(destination: newer.url) { Text("Get the new version") }.buttonStyle(CompactCapsuleStyle(prominent: true, height: 40)).accessibilityIdentifier("getNewer")
+            }
+            .padding(.top, 6)
+        } else {
+            Text(model.newerLooked == nil ? name : "\(name), the newest version").tkFont(14).foregroundStyle(Color.soft).accessibilityIdentifier("version")
+        }
+    }
 
     private static func info(_ k: String) -> String { Bundle.main.object(forInfoDictionaryKey: k) as? String ?? "?" }
 

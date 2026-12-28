@@ -234,15 +234,19 @@ public struct ChatMessage: Codable, Equatable, Identifiable, Hashable, Sendable 
     public var ending: String?
     /// What's still open, or what the AI needs, in a few words.
     public var left: String?
+    /// The parts of what was asked, and which are done.
+    public var parts: [RunPart]?
+    /// Said on the way, to a message sent while the AI worked: an answer in the chat, not the reply.
+    public var aside: Bool?
 
     public init(id: String = UUID().uuidString.lowercased(), threadId: String, parentId: String?, role: Role,
                 provenance: Provenance, text: String, commitSha: String? = nil, createdAt: Date = Date(),
                 steps: [ChatStep]? = nil, workedMs: Int? = nil, files: [ChatFile]? = nil, title: String? = nil,
-                ending: String? = nil, left: String? = nil) {
+                ending: String? = nil, left: String? = nil, parts: [RunPart]? = nil, aside: Bool? = nil) {
         self.id = id; self.threadId = threadId; self.parentId = parentId; self.role = role
         self.provenance = provenance; self.text = text; self.commitSha = commitSha; self.createdAt = createdAt
         self.steps = steps; self.workedMs = workedMs; self.files = files; self.title = title
-        self.ending = ending; self.left = left
+        self.ending = ending; self.left = left; self.parts = parts; self.aside = aside
     }
 }
 
@@ -291,15 +295,18 @@ public struct ChatStep: Codable, Equatable, Hashable, Sendable {
     public var name: String?
     public var ok: Bool?
     public var target: String?
+    /// What a step was for, in plain words, as the AI put it ("Testing the reader on an iPhone").
+    public var about: String?
     /// A tool step's whole command (or input) and what came back: shown when the step is opened.
     public var input: String?
     public var output: String?
 
-    public init(kind: String, text: String? = nil, name: String? = nil, ok: Bool? = nil, target: String? = nil, input: String? = nil, output: String? = nil) {
+    public init(kind: String, text: String? = nil, name: String? = nil, ok: Bool? = nil, target: String? = nil, about: String? = nil, input: String? = nil, output: String? = nil) {
+        self.about = about
         self.kind = kind; self.text = text; self.name = name; self.ok = ok; self.target = target; self.input = input; self.output = output
     }
 
-    private enum CodingKeys: String, CodingKey { case kind, text, name, ok, target, input, output }
+    private enum CodingKeys: String, CodingKey { case kind, text, name, ok, target, about, input, output }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -308,6 +315,7 @@ public struct ChatStep: Codable, Equatable, Hashable, Sendable {
         name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? nil
         ok = (try? c.decodeIfPresent(Bool.self, forKey: .ok)) ?? nil
         target = (try? c.decodeIfPresent(String.self, forKey: .target)) ?? nil
+        about = (try? c.decodeIfPresent(String.self, forKey: .about)) ?? nil
         input = (try? c.decodeIfPresent(String.self, forKey: .input)) ?? nil
         output = (try? c.decodeIfPresent(String.self, forKey: .output)) ?? nil
     }
