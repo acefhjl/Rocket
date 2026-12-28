@@ -104,6 +104,12 @@ export class Alerts {
     return this.s.key
   }
 
+  /** "Delete all my data": no phone is told anything any more, until alerts are turned on again. */
+  forget() {
+    this.s = { phones: [] }
+    fs.rmSync(this.file, { force: true })
+  }
+
   get on() { return this.s.phones.some((p) => p.sub) }
   state() { return { on: this.on, problem: this.s.phones.find((p) => p.sub && p.problem)?.problem ?? null } }
 

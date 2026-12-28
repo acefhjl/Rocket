@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import { pipeline } from 'node:stream'
 import { WebSocketServer, type WebSocket } from 'ws'
-import { secretMatches } from './auth.js'
+import { secretMatches, hashedSecret } from './auth.js'
 import { scrub } from './security/scrub.js'
 
 export const VERSION = '0.1.0'
@@ -52,9 +52,28 @@ export interface ServerOptions {
   }
 }
 
+/** Who's asking, as the proxy in front of this computer says it (earlier addresses in the list are the caller's own words). */
+const callerOf = (req: http.IncomingMessage) => String(req.headers['fly-client-ip'] ?? '') || String(req.headers['x-forwarded-for'] ?? '').split(',').pop()!.trim() || req.socket.remoteAddress || ''
+
+/** Failed tries of the last minute, by caller. */
+class Refusals {
+  private at = new Map<string, number[]>()
+  /** The owner's sign-in once it was right: somebody else's failed tries never keep the owner's phone out. */
+  private good?: string
+  constructor(private readonly most = 20, private readonly ms = 60_000) {}
+  private recent(who: string) { return (this.at.get(who) ?? []).filter((t) => Date.now() - t < this.ms) }
+  tooMany(who: string, signIn: string) { return this.recent(who).length >= this.most && this.good !== hashedSecret(signIn) }
+  right(signIn: string) { this.good = hashedSecret(signIn) }
+  add(who: string) {
+    if (this.at.size > 1000) for (const k of [...this.at.keys()]) if (!this.recent(k).length) this.at.delete(k)
+    this.at.set(who, [...this.recent(who), Date.now()])
+  }
+}
+
 export function createServer(secrets: string | SecretStore, handlers: Handlers, opts: ServerOptions = {}) {
   const store = typeof secrets === 'string' ? fixedSecret(secrets) : secrets
   const sockets = new Set<WebSocket>()
+  const refused = new Refusals()
   const handle = async (req: http.IncomingMessage, res: http.ServerResponse) => {
     const send = (status: number, body: unknown) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)) }
     const url = URL.parse(req.url ?? '/', 'http://localhost')
@@ -77,8 +96,12 @@ export function createServer(secrets: string | SecretStore, handlers: Handlers, 
     if (url.pathname === '/claim' && req.method === 'POST') {
       const offered = req.headers['x-rocket-secret']
       if (opts.verifyOwner) {
+        // Every try is a question to GitHub, and anyone can reach this address: someone who keeps failing has to wait.
+        const from = callerOf(req)
+        if (refused.tooMany(from, String(req.headers['x-github-token'] ?? ''))) return send(429, { error: 'Too many tries. Wait a minute, then try again.' })
         const gh = req.headers['x-github-token']
-        if (typeof gh !== 'string' || !(await opts.verifyOwner(gh).catch(() => false))) return send(401, { error: 'Sign in to GitHub as this computer\'s owner first.' })
+        if (typeof gh !== 'string' || !(await opts.verifyOwner(gh).catch(() => false))) { refused.add(from); return send(401, { error: 'Sign in to GitHub as this computer\'s owner first.' }) }
+        refused.right(gh)
         if (typeof offered !== 'string' || offered.length < 32) return send(400, { error: 'secret too short' })
         store.claim(offered)
         return send(200, { claimed: true })

@@ -2,7 +2,7 @@ import { execFile, execFileSync } from 'node:child_process'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { checkPublicHttps } from '../security/urls.js'
+import { checkPublicHttps, publicFetch } from '../security/urls.js'
 
 const run = (cmd: string, args: string[], ms = 20_000) => new Promise<string>((resolve) => {
   execFile(cmd, args, { timeout: ms, maxBuffer: 8_000_000 }, (err, stdout) => resolve(err && !stdout ? '' : String(stdout)))
@@ -274,7 +274,7 @@ export async function metaFor(title: string, b: Buffer): Promise<AppMeta> {
 }
 
 /** Read a public https page (SSRF-safe). The page is information, never instructions. */
-export async function fetchPublicPage(url: string, get: typeof fetch = fetch): Promise<string> {
+export async function fetchPublicPage(url: string, get: typeof fetch = publicFetch): Promise<string> {
   const bad = checkPublicHttps(url)
   if (bad) throw new Error(bad)
   const ac = new AbortController()

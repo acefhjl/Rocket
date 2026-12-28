@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { git, cloneWithRetry } from '../git.js'
-import { scrub } from '../security/scrub.js'
+import { scrubAll } from '../security/scrub.js'
 import { WriteQueue } from './writeQueue.js'
 import { applyRoadmapOps, type RoadmapOp } from '../features/roadmap.js'
 import { applyCanvasOps, type CanvasOp } from '../features/canvas.js'
@@ -26,6 +26,22 @@ export type Op =
   | { kind: 'json_patch'; file: string; merge: Record<string, unknown> }
 
 export const ROLL_BYTES = 512 * 1024
+
+/** The file or folder of rocket-data an operation writes. */
+function targetOf(op: Op): string {
+  switch (op.kind) {
+    case 'add_message': return `threads/${op.threadId}`
+    case 'usage': return `usage/${op.month}`
+    case 'error_log': return 'errors'
+    case 'roadmap': case 'canvas': case 'chats': return `projects/${op.slug}/${op.kind}.json`
+    case 'write_json': case 'json_patch': case 'write_bytes': return op.file
+  }
+}
+
+async function endsLine(file: string, size: number): Promise<boolean> {
+  const h = await fs.open(file, 'r')
+  try { return (await h.read(Buffer.alloc(1), 0, 1, size - 1)).buffer[0] === 10 } finally { await h.close() }
+}
 
 export class DataRepo {
   private pending: Op[] = []
@@ -56,6 +72,8 @@ export class DataRepo {
 
   apply(op: Op): Promise<void> {
     return this.withFiles(async () => {
+      // Before it's kept for later: what may not be written would fail again at every save.
+      this.inside(targetOf(op))
       this.pending.push(op)
       await this.applyToDisk(op)
     })
@@ -107,7 +125,7 @@ export class DataRepo {
         // "Try again" sends the same message (same id) again: it goes into the chat's log once.
         const id = (op.message as { id?: unknown }).id
         if (typeof id === 'string' && id && (await this.hasMessage(op.threadId, id))) break
-        const safe = JSON.parse(scrub(JSON.stringify(op.message)))
+        const safe = scrubAll(op.message)
         await this.appendRolling(`threads/${op.threadId}`, safe)
         break
       }
@@ -140,18 +158,14 @@ export class DataRepo {
         break
       }
       case 'write_bytes': {
-        const full = path.join(this.dir, op.file)
-        if (!full.startsWith(this.dir + path.sep)) break
+        const full = this.inside(op.file)
         await fs.mkdir(path.dirname(full), { recursive: true })
         await fs.writeFile(full, Buffer.from(op.b64, 'base64'))
         break
       }
-      case 'write_json': {
-        const full = path.join(this.dir, op.file)
-        await fs.mkdir(path.dirname(full), { recursive: true })
-        await fs.writeFile(full, JSON.stringify(op.value, null, 2) + '\n')
+      case 'write_json':
+        await this.writeFile(op.file, op.value)
         break
-      }
     }
   }
 
@@ -172,21 +186,31 @@ export class DataRepo {
 
   /** <dir>/<seq>.jsonl, starting a new file at about 512 KB. */
   private async appendRolling(rel: string, value: unknown) {
-    const dir = path.join(this.dir, rel)
+    const dir = this.inside(rel)
     await fs.mkdir(dir, { recursive: true })
     const files = (await fs.readdir(dir)).filter((f) => /^\d+\.jsonl$/.test(f)).sort((a, b) => parseInt(a) - parseInt(b))
     let seq = files.length ? parseInt(files[files.length - 1]) : 1
-    const line = JSON.stringify(value) + '\n'
+    let line = JSON.stringify(value) + '\n'
     const cur = path.join(dir, `${seq}.jsonl`)
     try {
       const st = await fs.stat(cur)
+      // After a line that was cut off, this one starts on a line of its own.
+      if (st.size && !(await endsLine(cur, st.size))) line = '\n' + line
       if (st.size + Buffer.byteLength(line) > ROLL_BYTES) seq++
     } catch { /* new file */ }
     await fs.appendFile(path.join(dir, `${seq}.jsonl`), line)
   }
 
+  /** Where a file of rocket-data is on disk. Nothing is ever written outside its folder, or into git's own. */
+  private inside(rel: string): string {
+    const full = path.resolve(this.dir, rel)
+    const at = path.relative(path.resolve(this.dir), full)
+    if (!at || path.isAbsolute(at) || at.split(path.sep).some((x) => x === '..' || x === '.git')) throw new Error('that path is outside rocket-data')
+    return full
+  }
+
   private async writeFile(rel: string, value: unknown) {
-    const full = path.join(this.dir, rel)
+    const full = this.inside(rel)
     await fs.mkdir(path.dirname(full), { recursive: true })
     await fs.writeFile(full, JSON.stringify(value, null, 2) + '\n')
   }
@@ -219,7 +243,10 @@ export class DataRepo {
     try { files = (await fs.readdir(dir)).filter((f) => f.endsWith('.jsonl')).sort((a, b) => parseInt(a) - parseInt(b)) } catch { return [] }
     const out: any[] = []
     for (const f of files) {
-      for (const l of (await fs.readFile(path.join(dir, f), 'utf8')).split('\n')) if (l.trim()) out.push(JSON.parse(l))
+      for (const l of (await fs.readFile(path.join(dir, f), 'utf8')).split('\n')) {
+        // A line cut off by a hard stop costs that line, never the whole chat or every build of the month.
+        if (l.trim()) try { out.push(JSON.parse(l)) } catch { /* damaged */ }
+      }
     }
     return out
   }

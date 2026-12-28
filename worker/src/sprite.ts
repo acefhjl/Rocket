@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import { spawn } from 'node:child_process'
+import { trustHost } from './security/urls.js'
 
 /**
  * Rocket's computer on Fly.io (a Sprite): one persistent machine with the projects, the AI's commands and
@@ -49,6 +50,7 @@ const KEY_HEADERS = ['authorization', 'x-api-key', 'x-goog-api-key', 'api-key']
 export function routeThroughGateway(cfg: SpriteConfig): typeof fetch {
   const direct = globalThis.fetch.bind(globalThis)
   const root = gatewayRoot(cfg) + '/'
+  trustHost(root)
   const routed = (async (input: any, init?: any) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input?.url
     const toAI = typeof url === 'string' && url.startsWith(AI_HOST + '/')

@@ -77,6 +77,24 @@ final class SafetyTests: XCTestCase {
         XCTAssertTrue(SecretScrubber.containsSecret("token: abcdefghijklmnop1234"))
         XCTAssertFalse(SecretScrubber.containsSecret("make the buttons bigger please"))
     }
+
+    /// What the owner and the AI write is saved as it is: only a real key is taken out, never the code around the word.
+    func testScrubLeavesCodeAlone() {
+        for line in ["const token = localStorage.getItem('auth_token')", "apiKey: import.meta.env.VITE_API_KEY,", "const secret = crypto.randomUUID()",
+                     "password: passwordController.text", "token: 'auth_token_key'", "token: ${{ secrets.GITHUB_TOKEN }}", "const token = sha256Digest(input)",
+                     "API_KEY=process.env.API_KEY", "API_KEY=your-api-key-here", "TOKEN=$(cat token.txt)", "task-management-dashboard-app",
+                     "disk-usage-analyzer-tool-for-mac", "🚀 password = readLine2Now(x) 👩‍🚀"] {
+            XCTAssertEqual(SecretScrubber.scrub(line), line)
+        }
+        for (line, out) in [("password: hunter2hunter2hunter2", "password: [secret removed]"),
+                            ("\"api_key\": \"a8f3k29dk20fk3k2\"", "\"api_key\": \"[secret removed]\""),
+                            ("DB_PASSWORD=correct-horse-battery", "DB_PASSWORD=[secret removed]"),
+                            ("API_KEY=9f8a7b6c5d4e3f2a1b0c", "API_KEY=[secret removed]"),
+                            ("bot 1234567890:AAH4kd93kd0sLs93kdL2kd93kd0sLs93kdX end", "bot [secret removed] end"),
+                            ("🚀 use sk-proj-a1B2c3D4e5F6g7H8 now, password=hunter2hunter2hunter2 👩‍🚀", "🚀 use [secret removed] now, password=[secret removed] 👩‍🚀")] {
+            XCTAssertEqual(SecretScrubber.scrub(line), out)
+        }
+    }
 }
 
 final class ProviderTests: XCTestCase {

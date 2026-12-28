@@ -81,6 +81,12 @@ export class SpritePreviewHost implements PreviewHost {
     if (s?.child?.pid) { try { process.kill(-s.child.pid, 'SIGTERM') } catch { /* gone */ } }
   }
 
+  /** "Delete all my data": every preview stops, and what the apps' servers printed goes too. */
+  async wipe() {
+    for (const slug of [...this.servers.keys()]) await this.pause(slug)
+    await fsp.rm(this.o.logDir, { recursive: true, force: true })
+  }
+
   private stopIdle() {
     for (const [slug, s] of this.servers) if (Date.now() - s.lastUsed > IDLE_MS) void this.pause(slug)
   }
@@ -218,7 +224,9 @@ async function serveStatic(root: string, urlPath: string, res: http.ServerRespon
   if (st?.isDirectory()) { full = path.join(full, 'index.html'); st = await fsp.stat(full).catch(() => null) }
   // An address of the app's own (hash or history routing): its main page.
   if (!st && !path.extname(full)) { full = path.join(root, 'index.html'); st = await fsp.stat(full).catch(() => null) }
-  if (!st) { res.writeHead(404, { 'content-type': 'text/plain' }); res.end('Not found'); return }
+  // A link in the project may lead anywhere on this computer: only files that really are in the site's folder go out.
+  const real = st && (await fsp.realpath(full).catch(() => null))
+  if (!st?.isFile() || !real?.startsWith((await fsp.realpath(root)) + path.sep)) { res.writeHead(404, { 'content-type': 'text/plain' }); res.end('Not found'); return }
   res.writeHead(200, { 'content-type': TYPES[path.extname(full).toLowerCase()] ?? 'application/octet-stream', 'cache-control': 'no-cache' })
   pipeline(fs.createReadStream(full), res, () => { /* a failed read or a phone that left: the answer just ends */ })
 }

@@ -175,13 +175,34 @@ export async function quickBuild(i: QuickBuildInput): Promise<QuickBuildResult> 
   return { ...result, commitSha, appChanged }
 }
 
+/** In a project's .rocket folder but no part of its versions: the files and photos the owner sent in the chat. */
+const SENT = new Set(['files', 'attachments'])
+
 /** A restore is a new commit that puts the files back as they were at a checkpoint (step 2). */
 export async function restoreTo(projectDir: string, sha: string, opts: { allowFileProtocol?: boolean } = {}): Promise<string> {
   const g = (a: string[]) => git(projectDir, a, opts)
   if (!/^[0-9a-f]{7,40}$/.test(sha)) throw new Error('bad checkpoint id')
   await g(['rm', '-r', '-q', '--cached', '.'])
-  for (const e of await fs.readdir(projectDir)) if (e !== '.git') await fs.rm(path.join(projectDir, e), { recursive: true, force: true })
+  // Settings git was told to leave alone (.env) aren't in any version either, so nothing could put them back.
+  const settings = new Set((await g(['ls-files', '--others', '--ignored', '--exclude-standard', '--', ':(glob).env*']).catch(() => '')).split('\n').filter(Boolean))
+  for (const e of await fs.readdir(projectDir)) {
+    if (e === '.git' || settings.has(e)) continue
+    const at = path.join(projectDir, e)
+    if (e === '.rocket' && (await fs.lstat(at)).isDirectory()) {
+      for (const x of await fs.readdir(at)) if (!SENT.has(x)) await fs.rm(path.join(at, x), { recursive: true, force: true })
+    } else await fs.rm(at, { recursive: true, force: true })
+  }
   await g(['checkout', sha, '--', '.'])
+  // An older .gitignore may not know them, and they must never be saved with the app.
+  if (settings.size) {
+    const exclude = path.join(projectDir, '.git', 'info', 'exclude')
+    const cur = await fs.readFile(exclude, 'utf8').catch(() => '')
+    const missing = [...settings].map((s) => `/${s}`).filter((l) => !cur.split('\n').includes(l))
+    if (missing.length) {
+      await fs.mkdir(path.dirname(exclude), { recursive: true })
+      await fs.writeFile(exclude, `${cur}${cur && !cur.endsWith('\n') ? '\n' : ''}${missing.join('\n')}\n`)
+    }
+  }
   await g(['add', '-A'])
   const was = versionLabel(await g(['log', '-1', '--pretty=format:%s', sha])).replace(/^Went back to: /, '')
   await g(['commit', '-q', '--allow-empty', '-m', `Went back to: ${was}`.slice(0, 100)])
