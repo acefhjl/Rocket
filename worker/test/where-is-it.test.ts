@@ -55,6 +55,20 @@ describe('the steps of a long run', () => {
   })
 })
 
+describe('a phone that comes back', () => {
+  it('can tell which steps it already has: each has its number', async () => {
+    const look = () => ({ calls: [{ name: 'list_files', input: {} }] })
+    t = await startApp({ model: () => scripted([look, look, () => ({ text: 'Done.' })]) })
+    const id = (await build()).body.jobId
+    await t.waitFor(id)
+    expect(t.events.filter((e) => e.event?.type === 'tool').map((e) => e.no)).toEqual([0, 1])
+    // What isn't a step has none.
+    expect(t.events.filter((e) => e.event?.type === 'tool.start').every((e) => e.no === undefined)).toBe(true)
+    const job = (await t.call('GET', `/jobs/${id}`)).body
+    expect([job.stepCount, job.steps.length]).toEqual([2, 2])
+  })
+})
+
 describe('where the work is', () => {
   it('says what it is doing now, from the start of a step, also to a phone that comes back', async () => {
     const commands = quick()
@@ -165,7 +179,8 @@ describe('a question while it works', () => {
       ['owner', 'Build the whole plan'], ['owner', 'Steering: So what’s left after that'],
       ['assistant', 'Three parts are left: reader, translation and export.'], ['assistant', 'All done.']])
     expect(chat[1].id).toBe(messageId)
-    expect(chat[2].id).toBe(answer.id)
+    expect(chat[2]).toMatchObject({ id: answer.id, aside: true })
+    expect(chat[3].aside).toBeUndefined()
     // Not a second time among the steps.
     expect(done.steps.some((s: any) => s.kind === 'note')).toBe(false)
   })

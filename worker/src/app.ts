@@ -206,7 +206,7 @@ interface Waiting { requestId: string; actionHash: string; expiresAt: number; ac
 export type JobStep = { kind: 'thought'; text: string } | { kind: 'tool'; name: string; ok: boolean; /** What it was for, in the owner's words. */ about?: string; target?: string; input?: string; output?: string } | { kind: 'note'; text: string }
 /** A file the AI sent the owner in the chat (kept on this computer under files/<id>/<name>). */
 export interface SentFile { id: string; name: string; size: number }
-interface RunningJob { /** What it's working on, in a few words. */ title?: string; files?: SentFile[]; id: string; slug: string; kind: string; status: string; result?: string; waiting?: Waiting; contextTokens?: number; inbox?: Note[]; /** Messages it took but ended without reading (their ids): the phone sends them again. */ unread?: string[]; threadId?: string; text?: string; commitSha?: string; costUsd?: number; error?: string; stop?: boolean; steps?: JobStep[]; startedAt?: number; /** The step it's on. */ now?: NowStep; /** What the AI says it's doing, and the parts of what was asked. */ progress?: Progress; /** Steps since it last said so. */ quiet?: number; workedMs?: number; split?: ContextSplit; /** What the chat's model reads, when known. */ window?: number; /** What the check said when the AI stopped (see finish.ts). */ checked?: Finish; ending?: Ending; /** What's still open, or what the AI needs. */ left?: string; endedAt?: number; message?: string }
+interface RunningJob { /** What it's working on, in a few words. */ title?: string; files?: SentFile[]; id: string; slug: string; kind: string; status: string; result?: string; waiting?: Waiting; contextTokens?: number; inbox?: Note[]; /** Messages it took but ended without reading (their ids): the phone sends them again. */ unread?: string[]; threadId?: string; text?: string; commitSha?: string; costUsd?: number; error?: string; stop?: boolean; steps?: JobStep[]; /** All steps so far: the last one in `steps` is number stepCount - 1. */ stepCount?: number; startedAt?: number; /** The step it's on. */ now?: NowStep; /** What the AI says it's doing, and the parts of what was asked. */ progress?: Progress; /** Steps since it last said so. */ quiet?: number; workedMs?: number; split?: ContextSplit; /** What the chat's model reads, when known. */ window?: number; /** What the check said when the AI stopped (see finish.ts). */ checked?: Finish; ending?: Ending; /** What's still open, or what the AI needs. */ left?: string; endedAt?: number; message?: string }
 
 /** Only a guard: a run of 5½ hours has about 300. */
 const MAX_STEPS = 5000
@@ -229,6 +229,7 @@ const seen = (text: string) => {
 export function recordStep(job: RunningJob, e: HarnessEvent) {
   const steps = (job.steps ??= [])
   const last = steps[steps.length - 1]
+  const before = steps.length
   if (e.type === 'thinking') {
     const text = seen(tidyThinking(e.text)).slice(0, 8000)
     if (text) steps.push({ kind: 'thought', text })
@@ -239,7 +240,9 @@ export function recordStep(job: RunningJob, e: HarnessEvent) {
   } else if (e.type === 'text' && !e.final) {
     const text = seen(e.text).slice(0, 4000)
     if (text && !(last?.kind === 'note' && last.text === text)) steps.push({ kind: 'note', text })
-  }
+  } else if (e.type === 'compacted') steps.push({ kind: 'note', text: 'Earlier messages summed up' })
+  if (steps.length === before) return
+  job.stepCount = (job.stepCount ?? 0) + 1
   if (steps.length > MAX_STEPS) steps.splice(0, steps.length - MAX_STEPS)
   shorten(steps)
 }
@@ -872,11 +875,11 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
 
   // ---- Threads in rocket-data (rule 5, 43) ----
   /** `job`: the reply's job, so the saved reply keeps its "Worked for" steps. */
-  async function recordMessage(threadId: string, m: { id?: string; parentId?: string | null; role: string; provenance: string; text: string; commitSha?: string; job?: RunningJob }) {
+  async function recordMessage(threadId: string, m: { id?: string; parentId?: string | null; role: string; provenance: string; text: string; commitSha?: string; job?: RunningJob; /** Said on the way, to a message sent while it worked: not the reply. */ aside?: boolean }) {
     if (!data || !ID.test(threadId)) return undefined
     const id = m.id && ID.test(m.id) ? m.id : randomUUID()
     const w = m.job ? workedOf(m.job, now()) : {}
-    await data.apply({ kind: 'add_message', threadId, message: { id, thread_id: threadId, parent_id: m.parentId ?? null, role: m.role, provenance: m.provenance, text: m.text, commit_sha: m.commitSha ?? null, created_at: isoNow(now()),
+    await data.apply({ kind: 'add_message', threadId, message: { id, thread_id: threadId, parent_id: m.parentId ?? null, role: m.role, provenance: m.provenance, text: m.text, commit_sha: m.commitSha ?? null, created_at: isoNow(now()), ...(m.aside ? { aside: true } : {}),
       ...('steps' in w ? { steps: w.steps } : {}), ...('workedMs' in w ? { worked_ms: w.workedMs } : {}), ...('files' in w ? { files: w.files } : {}), ...('title' in w ? { title: w.title } : {}), ...('ending' in w ? { ending: w.ending } : {}), ...('left' in w ? { left: w.left } : {}), ...('parts' in w ? { parts: w.parts } : {}) } })
     return id
   }
@@ -950,10 +953,12 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
       } else if (e.type === 'answer') {
         // It answers the owner in the chat, where it stays.
         e = { ...e, id: randomUUID() }
-        void recordMessage(job.threadId ?? slug, { id: e.id, role: 'assistant', provenance: 'agent', text: e.text }).then(() => data?.save(`rocket: ${kind} ${slug}`)).catch(() => undefined)
+        void recordMessage(job.threadId ?? slug, { id: e.id, role: 'assistant', provenance: 'agent', text: e.text, aside: true }).then(() => data?.save(`rocket: ${kind} ${slug}`)).catch(() => undefined)
       }
+      // Each step has its number, so a phone that reads the list back knows which ones it already has.
+      const no = job.stepCount ?? 0
       recordStep(job, e)
-      emit({ type: 'progress', event: e })
+      emit({ type: 'progress', event: e, ...((job.stepCount ?? 0) > no ? { no } : {}) })
     }, { signal: stopper.signal })
     let noted = 0
     const onLedger: QuickBuildInput['onLedger'] = async (e) => {
@@ -2166,7 +2171,10 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
             onEvent: c.onEvent, onLedger: c.onLedger, milestone: ms, slug: ms.spec_slug!, autoRun: !!b.autoRun,
             extraProtected: ctx.extraProtected, extraTools: ctx.extraTools, extraExecute: ctx.extraExecute, mustAsk: ctx.mustAsk,
           }
-          const onStep = (s: StepResult) => c.emit({ type: 'step', status: s.status, task: s.task?.title, n: s.task?.n, remaining: s.remaining, costUsd: s.costUsd })
+          const onStep = (s: StepResult) => {
+            if (s.task) c.onEvent({ type: 'text', text: `Step ${s.task.n}: ${s.task.title}${s.remaining === undefined ? '' : ` · ${s.remaining} left`}` })
+            c.emit({ type: 'step', status: s.status, task: s.task?.title, n: s.task?.n, remaining: s.remaining, costUsd: s.costUsd })
+          }
           const r = p === '/specs/build-all' ? await buildAll(input, onStep, () => !!c.job.stop) : await runNextStep(input)
           if (p !== '/specs/build-all') onStep(r)
           await ctx.afterTurn()
