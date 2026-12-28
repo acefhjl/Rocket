@@ -42,15 +42,16 @@ struct RocketApp: App {
                     if phase == .background { ChatStore.shared.flush() }
                     // Notifications may have been switched on or off in the iPhone's settings meanwhile.
                     if phase == .active { Task { await Notifier.shared.look() } }
+                    if phase == .active { Task { await model.lookForNewer() } }
                     // Back from approving in Safari: ask GitHub for the token right away.
                     if phase == .active { model.checkSignInNow() }
                     // The GitHub sign-in lasts 8 hours: renew it before anything here needs it.
                     if phase == .active, !model.demo { Task { await model.keepSignInFresh() } }
                     // Providers and connectors added or changed on Fly.io (or models added on a provider's site) show up.
                     if phase == .active, !model.demo, model.buildComputer.isReady { Task { await model.loadFly(quietly: true); await model.loadAlerts() } }
-                    // Back from the background: pick up any run that ended while the connection was asleep.
+                    // Back from the background: pick up any run that started or ended while the connection was asleep.
                     // A fresh live connection too: the old one may have died silently while the phone was locked.
-                    if phase == .active, !model.demo, !model.buildComputer.runningJob.isEmpty { Task { await model.buildComputer.refreshLive(model) } }
+                    if phase == .active, !model.demo { Task { await model.buildComputer.refreshLive(model) } }
                 }
         }
     }

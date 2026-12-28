@@ -21,13 +21,14 @@ struct PlanTab: View {
 
     var body: some View {
         let steps = model.roadmap(for: slug).ordered
-        let current = steps.first { $0.id == openMilestoneId } ?? steps.first { $0.status == .inProgress }
+        let building = building(steps)
+        let current = steps.first { $0.id == openMilestoneId } ?? steps.first { $0.id == building } ?? steps.first { $0.status == .inProgress }
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 VStack(alignment: .leading, spacing: 6) {
                     BigTitle("Plan")
                     if !steps.isEmpty {
-                        Text("\(steps.filter { $0.status == .done }.count) of \(steps.count) done").tkFont(15).foregroundStyle(Color.soft).padding(.horizontal, 6)
+                        Text(PlanNow.summary(steps)).accessibilityIdentifier("planSummary").tkFont(15).foregroundStyle(Color.soft).padding(.horizontal, 6)
                     }
                 }
                 if steps.isEmpty, !model.demo, model.plansRead[slug] != true {
@@ -42,7 +43,7 @@ struct PlanTab: View {
                     RKGroup {
                         ForEach(Array(steps.enumerated()), id: \.element.id) { i, m in
                             if i > 0 { RKDivider() }
-                            row(m, steps)
+                            row(m, steps, building)
                         }
                         RKDivider()
                         Button { adding = true } label: { RKRow(icon: "plus", title: "Add a step", accessory: .plain) }.buttonStyle(.plain)
@@ -125,8 +126,8 @@ struct PlanTab: View {
 
     // MARK: Steps
 
-    private func row(_ m: Milestone, _ steps: [Milestone]) -> some View {
-        let s = state(m, steps)
+    private func row(_ m: Milestone, _ steps: [Milestone], _ building: String?) -> some View {
+        let s = state(m, steps, building)
         let isOpen = opened == m.id
         return VStack(alignment: .leading, spacing: 0) {
             Button { withAnimation(.smooth(duration: 0.25)) { opened = isOpen ? nil : m.id } } label: {
@@ -134,7 +135,7 @@ struct PlanTab: View {
                     PulseRing(pulse: s.pulse, size: 19).frame(width: 24)
                     Text(m.title).tkFont(17).foregroundStyle(Color.ink).multilineTextAlignment(.leading)
                     Spacer(minLength: 8)
-                    Text(s.word).tkFont(15.5).foregroundStyle(s.pulse.color).lineLimit(1).fixedSize()
+                    Text(s.word).tkFont(15.5, weight: s.pulse == .busy ? .semibold : .regular).foregroundStyle(s.pulse == .busy ? Color.ink : s.pulse.color).lineLimit(1).fixedSize()
                 }
                 .padding(.horizontal, 16).padding(.vertical, 8).frame(minHeight: 54).contentShape(Rectangle())
             }
@@ -152,12 +153,20 @@ struct PlanTab: View {
         }
     }
 
+    /// The one step that's being built right now, however many were started.
+    private func building(_ steps: [Milestone]) -> String? {
+        let bc = model.buildComputer
+        guard let job = bc.runningJob[slug] else { return nil }
+        let progress = bc.runs[job]?.progress
+        return PlanNow.building(steps, doing: progress?.parts.first { $0.state == .doing }?.title ?? progress?.now, since: bc.jobStarted[job])
+    }
+
     /// Done, being built, waiting for you, next or later.
-    private func state(_ m: Milestone, _ steps: [Milestone]) -> (pulse: Pulse, word: String) {
+    private func state(_ m: Milestone, _ steps: [Milestone], _ building: String?) -> (pulse: Pulse, word: String) {
         switch m.status {
         case .done: return m.brokenSinceDone ? (.failed, "Broke later") : (.done, "Done")
         case .inProgress:
-            if busy { return model.openQuestions(slug).isEmpty ? (.busy, "Building") : (.need, "Needs you") }
+            if busy, m.id == building { return model.openQuestions(slug).isEmpty ? (.busy, "Building") : (.need, "Needs you") }
             if let spec = model.specs[m.id], let next = spec.nextToApprove, spec.text[next] != nil { return (.need, "Needs you") }
             return (.next, "Started")
         case .pending: return steps.first { $0.status == .pending }?.id == m.id ? (.next, "Next") : (.next, "Later")

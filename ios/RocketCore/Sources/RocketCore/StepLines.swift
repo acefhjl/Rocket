@@ -11,6 +11,8 @@ public enum StepLines {
         case "run_command", "bash": return ("Ran", "terminal")
         case "edit_file": return ("Edited", "pencil")
         case "agent": return ("Sub-agent", "person.2")
+        case "wait": return ("Waited for something slow", "clock")
+        case "send_file": return ("Got a file ready for you", "doc")
         case "list_files": return ("Listed", "folder")
         case "search_files": return ("Searched", "magnifyingglass")
         case "web_search": return ("Searched the web", "globe")
@@ -89,6 +91,62 @@ public enum StepLines {
         return true
     }
 
+    /// A finished step's line: what it was for when the AI said so, otherwise what was done, in plain words. The command
+    /// itself is one tap away (27 Dec: a wall of "Ran cd CultivationMMO; cat …").
+    public static func line(_ s: ChatStep) -> (words: String, detail: String?) {
+        if let about = s.about, !about.isEmpty { return (about, nil) }
+        let tool = s.name ?? "", target = s.target.flatMap { $0.isEmpty ? nil : $0 }
+        switch tool {
+        case "bash", "run_command": return (command(s.input ?? target ?? "").did, nil)
+        case "read_file", "write_file", "edit_file", "delete_file", "view_image", "list_files":
+            return (verb(tool: tool).verb, target.map { $0.split(separator: "/").last.map(String.init) ?? $0 })
+        default: return (verb(tool: tool).verb, showsTarget(tool: tool) ? target : nil)
+        }
+    }
+
+    /// The step it's on: "Testing the reader on an iPhone", "Writing LibraryView.swift".
+    public static func doing(tool: String, about: String?, target: String?) -> String {
+        if let about, !about.isEmpty { return about }
+        let file = target.flatMap { $0.split(separator: "/").last.map(String.init) }
+        switch tool {
+        case "bash", "run_command": return command(target ?? "").doing
+        case "read_file": return file.map { "Reading \($0)" } ?? "Reading a file"
+        case "write_file", "edit_file": return file.map { "Writing \($0)" } ?? "Writing a file"
+        case "delete_file": return "Removing a file"
+        case "list_files", "search_files": return "Looking through the code"
+        case "view_image": return "Looking at a picture"
+        case "web_search": return "Searching the web"
+        case "web_open": return "Reading a web page"
+        case "clone_repo": return "Copying a project in"
+        case "agent": return target.map { "Handing off: \($0)" } ?? "A second AI works on a part"
+        case "skill_open": return "Reading a guide"
+        case "send_file": return "Getting a file ready for you"
+        case "wait": return "Waiting for something slow"
+        default:
+            if tool.hasPrefix("milestone_") { return "Updating the plan" }
+            if tool.hasPrefix("canvas_") { return "Working on the Canvas" }
+            if tool.hasPrefix("phone_") { return "Asking your iPhone" }
+            return "Working"
+        }
+    }
+
+    /// What a command does, as far as its text tells: for steps where the AI didn't say.
+    public static func command(_ text: String) -> (did: String, doing: String) {
+        func has(_ p: String) -> Bool { text.range(of: p, options: [.regularExpression, .caseInsensitive]) != nil }
+        if has(#"gh (run|workflow)|/actions/(runs|jobs|workflows)"#) { return ("Checked GitHub’s Mac", "Checking GitHub’s Mac") }
+        if has(#"\b(vitest|jest|pytest|ctest|playwright)\b|\b(npm|pnpm|yarn|cargo|go|swift|xcodebuild|make)\b[^|;&\n]*\btest"#) { return ("Ran the tests", "Running the tests") }
+        if has(#"git push"#) { return ("Sent the code to GitHub", "Sending the code to GitHub") }
+        if has(#"git (commit|merge|rebase|cherry-pick)"#) { return ("Saved the changes", "Saving the changes") }
+        if has(#"\b(npm|pnpm|yarn|pip3?|apt(-get)?|cargo|brew) (ci|install|i|add)\b"#) { return ("Installed what it needs", "Installing what it needs") }
+        if has(#"\b(npm|pnpm|yarn) run build|\btsc\b|xcodebuild|cargo (build|check)|swift build|gradlew|\bmake\b|vite build|swiftc"#) { return ("Built the app", "Building the app") }
+        if has(#"\bsleep \d|\btail -f|--pid="#) { return ("Waited for something slow", "Waiting for something slow") }
+        if has(#"\b(sed -i|patch|git apply|tee|cp|mv|mkdir|rm)\b|<<|write_text|\.write\("#) { return ("Changed the code", "Changing the code") }
+        if has(#"^\s*(cd [^;&\n]*(;|&&|\n)\s*)*(cat|sed|head|tail|less|ls|find|grep|rg|awk|wc|tree|git (log|show|diff|status|grep|ls-files|branch|fetch))\b"#) { return ("Looked through the code", "Looking through the code") }
+        if has(#"\bcurl\b|\bwget\b"#) { return ("Looked something up", "Looking something up") }
+        if has(#"\b(python3?|node|ruby|perl)\b"#) { return ("Ran a small script", "Running a small script") }
+        return ("Worked on Rocket’s computer", "Working on Rocket’s computer")
+    }
+
     /// Tool steps whose target is better left out (it repeats the verb, or is an id nobody reads).
     public static func showsTarget(tool: String) -> Bool {
         !tool.hasPrefix("milestone_") && !["canvas_list", "canvas_search", "canvas_about", "canvas_tidy"].contains(tool) && tool != "checklist_write"
@@ -118,8 +176,10 @@ public enum StepLines {
         if added > 0 { canvas.append("added \(added) to the Canvas") }
         if removed > 0 { canvas.append("removed \(removed) from the Canvas") }
         guard let first = parts.first ?? canvas.first else { return nil }
-        let rest = (parts.isEmpty ? [] : Array(parts.dropFirst().prefix(3))) + (parts.isEmpty ? Array(canvas.dropFirst()) : canvas)
-        return ([first.prefix(1).uppercased() + first.dropFirst()] + rest).joined(separator: ", ")
+        let head: String = first.prefix(1).uppercased() + String(first.dropFirst())
+        let more: [String] = parts.isEmpty ? [] : Array(parts.dropFirst().prefix(3))
+        let onCanvas: [String] = parts.isEmpty ? Array(canvas.dropFirst()) : canvas
+        return ([head] + more + onCanvas).joined(separator: ", ")
     }
 
     /// 9s, 1m 12s, 1h 4m.

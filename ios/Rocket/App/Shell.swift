@@ -291,7 +291,7 @@ struct AppDrawer: View {
                 }
                 HStack(spacing: 6) {
                     if let pulse = state.pulse { PulseRing(pulse: pulse) }
-                    Text(state.pulse == .busy ? model.workTitle(p.slug) ?? state.word : state.word).tkFont(14.5).lineLimit(1)
+                    Text(state.pulse == .busy ? model.whereItIs(p.slug) ?? model.workTitle(p.slug) ?? state.word : state.word).tkFont(14.5).lineLimit(1)
                         .foregroundStyle(state.pulse == .need ? Color.need : Color.soft)
                 }
             }

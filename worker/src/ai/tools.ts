@@ -20,6 +20,9 @@ export interface ToolSpec {
   noAsk?: boolean
 }
 
+/** What the owner reads instead of the command: on 27 Dec the chat was a wall of "Ran cd CultivationMMO; cat …". */
+const ABOUT = { type: 'string', description: 'What this step is for, for the owner, who sees only this line: 3 to 8 everyday words starting with a verb ending in -ing ("Testing the reader on an iPhone", "Looking for the crash"). No commands, file names, codes or folder names.' }
+
 export const FILE_TOOLS: ToolSpec[] = [
   { name: 'list_files', description: 'List files in the project (relative paths from the project folder). Repositories copied in with clone_repo are folders of the project, so list or read them as e.g. Continuum-/src/main.rs (list_files with dir "Continuum-" shows just that repository).', write: false,
     input: { type: 'object', properties: { dir: { type: 'string' }, path: { type: 'string', description: 'Same as dir.' } }, additionalProperties: false } },
@@ -35,7 +38,7 @@ export const FILE_TOOLS: ToolSpec[] = [
   { name: 'run_command', description: 'Run any shell command (bash) on the project\'s own Linux computer, in the project folder, with the internet open while it runs. It has Debian, Node 24, npm, Rust (cargo, rustc, rustfmt, clippy), Python 3, gcc, make, git and sudo, so install whatever else the work needs (sudo apt-get install -y …, npm, pip, cargo install, curl). Use it to build, run and test the work yourself (cargo test, npm test, make…). A command may take up to 20 minutes; the last 20,000 characters of its output come back. Files the command creates, changes or deletes in the project folder are saved to the project with your reply (build output such as target/ and node_modules/ is not).', write: true,
     // It only touches the project's computer, never the saved project, so Ask First doesn't stop every build and test.
     noAsk: true,
-    input: { type: 'object', properties: { command: { type: 'string' } }, required: ['command'], additionalProperties: false } },
+    input: { type: 'object', properties: { about: ABOUT, command: { type: 'string' } }, required: ['about', 'command'], additionalProperties: false } },
 ]
 
 /**
@@ -44,8 +47,10 @@ export const FILE_TOOLS: ToolSpec[] = [
  * that make editing reliable. Research (2026) found bash alone does as well as many typed tools, with fewer tokens.
  */
 export const BASH_TOOLS: ToolSpec[] = [
-  { name: 'bash', description: 'Run a bash command on the project\'s own Linux computer (Ubuntu, sudo, internet). Every command starts fresh in the project folder (a cd doesn\'t carry over to the next one), so give paths from the project folder. Use it for everything: ls, cat, grep, find, git, builds, tests, installs (sudo apt-get install -y …, npm, pip, cargo), and small scripts you write on the spot. The last 20,000 characters of its output come back. A command that isn\'t finished after 5 minutes (or after minutes, when you give it), or that goes silent and does nothing for 3, comes back with what it printed so far and carries on in the background: then decide whether it\'s getting anywhere, and stop it when it isn\'t. So let long commands print as they go (no "> log" on a build), and have a waiting loop print a line at every check. Everything here is saved: files you change in the project folder go into the reply\'s checkpoint.', write: true, noAsk: true,
-    input: { type: 'object', properties: { command: { type: 'string' }, minutes: { type: 'number', description: 'Only for something you know takes longer than 5 minutes: how long, up to 60.' } }, required: ['command'], additionalProperties: false } },
+  { name: 'bash', description: 'Run a bash command on the project\'s own Linux computer (Ubuntu, sudo, internet). Every command starts fresh in the project folder (a cd doesn\'t carry over to the next one), so give paths from the project folder. Use it for everything: ls, cat, grep, find, git, builds, tests, installs (sudo apt-get install -y …, npm, pip, cargo), and small scripts you write on the spot. The last 20,000 characters of its output come back. A command that isn\'t finished after 5 minutes (or after minutes, when you give it), or that goes silent and does nothing for 3, comes back with what it printed so far and carries on in the background: then decide whether it\'s getting anywhere, and stop it when it isn\'t. For anything that takes more than about two minutes (a build, a long test run, a GitHub run you wait for), set background: it answers right away, you go on with another open part of the work, and you\'re told when it ends, with the end of what it printed. So let long commands print as they go (no "> log" on a build), and have a waiting loop print a line at every check. Everything here is saved: files you change in the project folder go into the reply\'s checkpoint.', write: true, noAsk: true,
+    input: { type: 'object', properties: { about: ABOUT, command: { type: 'string' }, background: { type: 'boolean', description: 'true: start it and go on with something else; you\'re told when it ends.' }, minutes: { type: 'number', description: 'Only when you stay with something that takes longer than 5 minutes, because there is nothing else you could do: how long, up to 60.' } }, required: ['about', 'command'], additionalProperties: false } },
+  { name: 'wait', description: 'Wait for the commands you started in the background, when there is really nothing else you could do for the owner meanwhile: every other open part is done or needs their result. Comes back as soon as one of them ends, with what it printed, or when the owner writes.', write: false, noAsk: true,
+    input: { type: 'object', properties: { minutes: { type: 'number', description: 'At most this long, up to 60 (30 when not given).' } }, additionalProperties: false } },
   { name: 'write_file', description: 'Create or replace one whole file in the project (path relative to the project folder).', write: true, noAsk: true,
     input: { type: 'object', properties: { path: { type: 'string' }, content: { type: 'string' } }, required: ['path', 'content'], additionalProperties: false } },
   { name: 'edit_file', description: 'Change part of a file: old_text must appear in the file exactly once (copy it with enough lines around it to be unique) and is replaced by new_text. Set replace_all to change every place it appears.', write: true, noAsk: true,
@@ -62,6 +67,18 @@ export const SEND_FILE_TOOL: ToolSpec = {
   input: { type: 'object', properties: { path: { type: 'string' }, name: { type: 'string' } }, required: ['path'], additionalProperties: false },
 }
 
+/** Where the work is, for the owner: shown at the top of the running reply. */
+export const PROGRESS_TOOL: ToolSpec = {
+  name: 'show_progress',
+  description: 'Show the owner where you are. While you work they see this and nothing else that says how far it is: what you\'re doing now, the parts of the work with a check mark on the finished ones, and what is left. Call it together with your first step whenever the work takes more than a few steps, and again every time you start or finish a part, or find out there is more to do. It costs nothing and takes no step of its own when you send it along with your next command.',
+  write: false, noAsk: true,
+  input: { type: 'object', properties: {
+    now: { type: 'string', description: 'What you\'re doing right now, 3 to 10 everyday words starting with a verb ending in -ing: "Building the page reader". When you wait for something, say what for.' },
+    parts: { type: 'array', description: 'Everything the owner asked for, split into 2 to 12 parts in order, always the whole list, also the finished ones. When they asked for the whole plan, its steps are the parts.',
+      items: { type: 'object', properties: { title: { type: 'string', description: '2 to 7 everyday words, no file names or codes.' }, state: { type: 'string', enum: ['open', 'doing', 'done'], description: 'done only when it is finished and you saw it work.' } }, required: ['title', 'state'], additionalProperties: false } },
+  }, required: ['now', 'parts'], additionalProperties: false },
+}
+
 /** A sub-agent: a second AI with a fresh memory that does one task with the same tools and reports back. */
 export const AGENT_TOOL: ToolSpec = {
   name: 'agent',
@@ -76,7 +93,7 @@ export const MILESTONE_TOOLS: ToolSpec[] = [
     input: { type: 'object', properties: { title: { type: 'string' }, description: { type: 'string' }, glyph_words: { type: 'string' }, icon_name: { type: 'string' }, mockup_brief: { type: 'string' } }, required: ['title', 'description'], additionalProperties: false } },
   { name: 'milestone_update', description: 'Edit a step on the Plan tab (never its done status).', write: false,
     input: { type: 'object', properties: { id: { type: 'string' }, title: { type: 'string' }, description: { type: 'string' }, icon_name: { type: 'string' }, mockup_brief: { type: 'string' } }, required: ['id'], additionalProperties: false } },
-  { name: 'milestone_status', description: 'Show progress on the Plan tab: in_progress when you start a milestone, done when everything in its "Done when" is finished and checked (give proof: what you ran or checked and what it showed). Never mark done what is not finished; the owner can change it by hand.', write: false,
+  { name: 'milestone_status', description: 'Show progress on the Plan tab: in_progress when you start a milestone (one at a time: the one you\'re really working on), done when everything in its "Done when" is finished and checked (give proof: what you ran or checked and what it showed). Never mark done what is not finished; the owner can change it by hand.', write: false,
     input: { type: 'object', properties: { id: { type: 'string' }, status: { type: 'string', enum: ['in_progress', 'done', 'pending'] }, proof: { type: 'string' } }, required: ['id', 'status'], additionalProperties: false } },
   { name: 'milestone_delete', description: 'Remove a step from the Plan tab.', write: false,
     input: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false } },
@@ -117,7 +134,8 @@ export function validateCall(tools: ToolSpec[], name: string, input: unknown): R
   if (typeof input !== 'object' || input === null || Array.isArray(input)) throw new ToolInputError('input must be an object')
   const schema = spec.input as { properties?: Record<string, { type: string }>; required?: string[] }
   const obj = input as Record<string, unknown>
-  for (const r of schema.required ?? []) if (!(r in obj)) throw new ToolInputError(`missing ${r}`)
+  // The owner's line for a step is asked for, but a step never fails because it's missing.
+  for (const r of schema.required ?? []) if (r !== 'about' && !(r in obj)) throw new ToolInputError(`missing ${r}`)
   for (const [k, v] of Object.entries(obj)) {
     const p = schema.properties?.[k]
     if (!p) throw new ToolInputError(`unexpected field ${k}`)

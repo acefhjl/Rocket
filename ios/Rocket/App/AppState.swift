@@ -39,6 +39,11 @@ extension AppModel {
         return WorkTitle.current(running: job != nil, live: job.flatMap { bc.jobTitles[$0] } ?? step, chat: threads[chatKey(slug)] ?? [])
     }
 
+    /// Where a running app is, in one line: "Building the page reader · 3 of 8 done".
+    func whereItIs(_ slug: String) -> String? {
+        buildComputer.runningJob[slug].flatMap { buildComputer.runs[$0]?.progress?.line }
+    }
+
     /// Fuel is nearly gone (the gauge at the top turns amber).
     var fuelLow: Bool { (prepaidFuel.fraction ?? 1) <= 0.1 || keyBalance?.warning() != nil }
 

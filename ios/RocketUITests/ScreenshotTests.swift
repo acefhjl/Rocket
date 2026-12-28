@@ -90,6 +90,11 @@ final class ScreenshotTests: XCTestCase {
         ("92-notifications-on", ["-screen", "settings-notifications-on"]),
         ("93-iphone-app", ["-screen", "workspace-iphone-app"]),
         ("94-notifications-off", ["-screen", "workspace-no-alerts"]),
+        ("95-chat-steps", ["-screen", "workspace-steps"]),
+        ("96-chat-answers", ["-screen", "workspace-answers"]),
+        ("97-newer-version", ["-screen", "workspace-newer"]),
+        ("98-plan-running", ["-screen", "roadmap-running"]),
+        ("99-settings-newer", ["-screen", "settings-newer"]),
         ("73-chat-large-text", ["-screen", "workspace", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]),
     ]
 
@@ -183,6 +188,84 @@ final class ScreenshotTests: XCTestCase {
         XCTAssertTrue(app.buttons["carryOnReply"].firstMatch.exists)
         app.buttons["1 more on the Canvas"].firstMatch.tap()
         XCTAssertTrue(app.textFields["Search the Canvas"].firstMatch.waitForExistence(timeout: 5))
+    }
+
+    /// While it works the chat says where it is: what it's on, the step it's in, how many parts are done. The steps are one
+    /// tap away, and none looks switched off.
+    func testWhereItIs() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo", "-appearance", "dark", "-screen", "workspace"]
+        app.launch()
+        let now = app.staticTexts["runNow"].firstMatch
+        XCTAssertTrue(now.waitForExistence(timeout: 20), "On screen: \(app.staticTexts.allElementsBoundByIndex.map(\.label))")
+        XCTAssertEqual(now.label, "Building the player pages")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Checking the player page on an iPhone · 4m'")).firstMatch.exists)
+        XCTAssertEqual(app.staticTexts["runCount"].firstMatch.label, "2 of 5 done")
+        XCTAssertTrue(app.descendants(matching: .any)["Player pages, working on it"].firstMatch.exists)
+        let every = app.buttons["everyStep"].firstMatch
+        XCTAssertEqual(every.label, "Show every step (5)")
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS 'Tested the goals and assists'")).firstMatch.exists)
+        every.tap()
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS 'Tested the goals and assists'")).firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Wrote the player page'")).firstMatch.exists, "A step without details is plain words, not a button that's off")
+        XCTAssertEqual(every.label, "Hide the steps")
+        // The newest step is what's in view, above the message box.
+        sleep(1)
+        let newest = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'It builds. Next'")).firstMatch
+        XCTAssertTrue(newest.isHittable, "The steps opened out of sight: \(newest.frame)")
+        XCTAssertLessThan(newest.frame.maxY, app.descendants(matching: .any)["chatField"].firstMatch.frame.minY)
+        XCTAssertTrue(every.isHittable, "The way to close them went out of sight: \(every.frame)")
+    }
+
+    /// Coming into the chat with the steps open: it starts at the newest one, not above the list.
+    func testOpenStepsStartAtTheNewest() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo", "-appearance", "dark", "-screen", "workspace-steps"]
+        app.launch()
+        let newest = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'It builds. Next'")).firstMatch
+        XCTAssertTrue(newest.waitForExistence(timeout: 20))
+        sleep(2)
+        XCTAssertTrue(newest.isHittable, "Out of sight: \(newest.frame)")
+        XCTAssertLessThan(newest.frame.maxY, app.descendants(matching: .any)["chatField"].firstMatch.frame.minY)
+    }
+
+    /// Typing, the AI's thinking, its steps and the clock draw no message again: on a long chat that made Rocket slow.
+    func testTypingDrawsNoMessageAgain() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo", "-appearance", "dark", "-screen", "workspace-answers", "-countRows"]
+        app.launch()
+        let field = app.descendants(matching: .any)["chatField"].firstMatch, count = app.staticTexts["rowsDrawn"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 20))
+        field.tap()
+        sleep(4)
+        let before = Int(count.label) ?? -1
+        XCTAssertGreaterThan(before, 0)
+        field.typeText("Is the table done too")
+        sleep(2)
+        XCTAssertEqual(Int(count.label), before)
+    }
+
+    /// A question sent while it works has its answer in the chat, and one without an answer yet says that it's coming.
+    func testAnswersWhileItWorks() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo", "-appearance", "dark", "-screen", "workspace-answers"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["waitingForAnswer"].firstMatch.waitForExistence(timeout: 20))
+        XCTAssertEqual(app.staticTexts.matching(identifier: "waitingForAnswer").count, 1)
+        XCTAssertEqual(app.staticTexts.matching(identifier: "sentWhileWorking").count, 1)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Four of nine parts are done'")).firstMatch.exists)
+        XCTAssertTrue(app.descendants(matching: .any)["4 parts done, done"].firstMatch.exists || app.descendants(matching: .any)["League table, working on it"].firstMatch.exists)
+    }
+
+    /// Several steps of the plan were started; only the one it's on says Building.
+    func testOnlyOneStepIsBuilding() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo", "-appearance", "dark", "-screen", "roadmap-running"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["planSummary"].firstMatch.waitForExistence(timeout: 20))
+        XCTAssertEqual(app.staticTexts["planSummary"].firstMatch.label, "2 of 5 done · 3 started")
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label CONTAINS 'Building'")).count, 1)
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label CONTAINS 'Started'")).count, 2)
     }
 
     /// Scrolled, the chat's words stop at the bars: between the buttons at the top there's only the page's own colour.

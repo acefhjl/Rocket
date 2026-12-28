@@ -40,6 +40,7 @@ struct NewAppScreen: View {
             VStack(spacing: 10) {
                 if model.signInEnded { SignInEndedCard() }
                 else {
+                    if let newer = model.newer, model.newerHidden != newer.build { NewerNote(newer: newer) }
                     if let w = model.quietWarning {
                         Button { model.fuelOpen = true } label: { QuietNote(text: w, ic: "fuel") }.buttonStyle(.plain).padding(.horizontal, 12)
                     }

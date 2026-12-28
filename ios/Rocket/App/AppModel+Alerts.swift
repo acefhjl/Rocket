@@ -30,6 +30,13 @@ extension AppModel {
         Task { if await Notifier.shared.post(plan, picture: plan.kind == .done ? PreviewShots.latest(slug) : nil) { await self.told(job) } }
     }
 
+    /// An answer to something the owner asked along the way, when Rocket isn't on screen.
+    func tellAnswer(_ slug: String, id: String, text: String) {
+        guard !demo, away, notified.insert("said-\(id)").inserted else { return }
+        let plan = AlertPlan.answered(project: projectName(slug), slug: slug, id: id, text: text)
+        Task { _ = await Notifier.shared.post(plan) }
+    }
+
     /// The owner saw it on this phone (a run's end, or a question), so no alert has to come from Rocket's computer.
     private func told(_ id: String) async { _ = try? await buildComputer.call("POST", "/told/\(id)") }
 

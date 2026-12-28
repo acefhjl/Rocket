@@ -1,8 +1,9 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { git } from './git.js'
-import { runTurn, type HMessage, type ModelClient, type HarnessEvent, type EventSink, type TurnResult, type ImageInput, type ExecuteResult, type Note, type TurnOptions } from './ai/harness.js'
-import { FileTools, toolsFor, checkCommand, AGENT_TOOL, type ToolSpec } from './ai/tools.js'
+import { runTurn, toolAbout, type HMessage, type ModelClient, type HarnessEvent, type EventSink, type TurnResult, type ImageInput, type ExecuteResult, type Note, type TurnOptions } from './ai/harness.js'
+import { WORKING_ROOM } from './ai/compaction.js'
+import { FileTools, toolsFor, checkCommand, AGENT_TOOL, PROGRESS_TOOL, type ToolSpec } from './ai/tools.js'
 import { Budget } from './ai/spending.js'
 import { firstSentence, versionLabel } from './features/naming.js'
 
@@ -21,7 +22,9 @@ export interface QuickBuildInput {
   askFirst: boolean
   approve: (call: { name: string; input: Record<string, any> }) => Promise<boolean | 'later'>
   /** `helper`: a sub-agent runs it, which can't read the owner's messages. */
-  runCommand: (cmd: string, o?: { minutes?: number; helper?: boolean }) => Promise<string>
+  runCommand: (cmd: string, o?: { minutes?: number; helper?: boolean; background?: boolean; about?: string }) => Promise<string>
+  /** Until a command in the background ends. */
+  wait?: (minutes?: number) => Promise<string>
   /** The AI is finished and its changes get saved next: whatever it left running has to end first. */
   turnEnded?: () => void
   onEvent: (e: HarnessEvent) => void
@@ -46,6 +49,8 @@ export interface QuickBuildInput {
   bashTools?: boolean
   /** Steering messages for this run (see TurnOptions.inbox). */
   inbox?: () => Note[]
+  /** See TurnOptions.news. */
+  news?: () => string[]
   /** See TurnOptions.onHistory. */
   onHistory?: (h: HMessage[]) => void
   /** See TurnOptions.review and onLimit. */
@@ -86,7 +91,7 @@ export interface QuickBuildResult extends TurnResult {
 export async function quickBuild(i: QuickBuildInput): Promise<QuickBuildResult> {
   const files = new FileTools(i.projectDir)
   // Plan Mode always looks with the read-only file tools; building gets bash when the computer has the files.
-  const all = [...toolsFor('build', { bash: !!i.bashTools && !i.planOnly }), AGENT_TOOL, ...(i.extraTools ?? [])]
+  const all = [...toolsFor('build', { bash: !!i.bashTools && !i.planOnly }).filter((t) => t.name !== 'wait' || i.wait), AGENT_TOOL, ...(i.extraTools ?? [])]
   // Plan Mode keeps the Roadmap tools: the roadmap is the plan itself, not a change to the app.
   const tools = i.planOnly ? all.filter((t) => (!t.write && READ_ONLY_TOOL.test(t.name)) || t.name.startsWith('milestone_')) : all
   const allowed = new Set(tools.map((t) => t.name))
@@ -109,7 +114,7 @@ export async function quickBuild(i: QuickBuildInput): Promise<QuickBuildResult> 
           const r = await runTurn({
             system: `${system}\n\nYou are a sub-agent of Rocket's builder, working for the owner on one task. Do it fully with your tools, then reply with a short, plain report: what you did, what you found (exact numbers, files and lines), and anything left. Nobody can answer questions while you work.`,
             protectedParts, history: [{ role: 'user', provenance: 'owner', text: `Task from Rocket's builder (working for the owner):\n${task}` }],
-            tools: tools.filter((t) => t.name !== 'agent'), model: i.model, cheap: i.cheap, budget: i.budget,
+            tools: tools.filter((t) => t.name !== 'agent' && t.name !== 'wait' && t.name !== PROGRESS_TOOL.name), ceiling: WORKING_ROOM, model: i.model, cheap: i.cheap, budget: i.budget,
             approve: i.askFirst ? i.approve : undefined, ask: i.approve, mustAsk: i.mustAsk, onEvent: sink, onLedger: (e) => i.onLedger({ ...e, helper: true }), onLimit: i.onLimit, execute,
           }).finally(() => { helper = false })
           subAgentWrites += r.writes
@@ -120,7 +125,8 @@ export async function quickBuild(i: QuickBuildInput): Promise<QuickBuildResult> 
         case 'read_file': return files.read(input.path, input.from)
         case 'write_file': return files.write(input.path, input.content)
         case 'edit_file': return files.edit(input.path, input.old_text, input.new_text, input.replace_all === true)
-        case 'bash': return i.runCommand(checkCommand(input.command), { minutes: input.minutes, helper })
+        case 'bash': return i.runCommand(checkCommand(input.command), { minutes: input.minutes, helper, about: toolAbout(input), background: input.background === true && !helper && !!i.wait })
+        case 'wait': return i.wait!(input.minutes)
         case 'view_image': return viewImage(i.projectDir, String(input.path ?? ''))
         case 'delete_file': return files.remove(input.path)
         case 'run_command': {
@@ -144,6 +150,8 @@ export async function quickBuild(i: QuickBuildInput): Promise<QuickBuildResult> 
     onEvent: i.onEvent,
     onLedger: i.onLedger,
     inbox: i.inbox,
+    news: i.news,
+    ceiling: WORKING_ROOM,
     onHistory: i.onHistory,
     review: i.review,
     onLimit: i.onLimit,

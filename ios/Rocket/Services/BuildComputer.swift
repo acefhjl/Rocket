@@ -30,14 +30,6 @@ struct WorkerEvent: Identifiable, Equatable {
     /// The job's own result status (paused_cap, passed…).
     var status: String?
     var roadmapFinished = false
-    /// A progress line's place in the step list: "thought", "tool" or "note".
-    var kind: String?
-    /// What a tool step was about (a path, a command, a search).
-    var target: String?
-    /// The step's whole command (or input) and its output, for opening the step.
-    var input: String?
-    var output: String?
-    var ok = true
     /// The finished run's step list and how long it took (they go on the reply).
     var steps: [ChatStep]?
     var workedMs: Int?
@@ -47,8 +39,8 @@ struct WorkerEvent: Identifiable, Equatable {
     var files: [ChatFile]?
     /// Messages sent while it worked that it never read (their ids).
     var unread: [String]?
-    /// A thought still streaming in (more of it arrives until the step ends).
-    var streaming = false
+    /// The parts of what was asked, and which are done.
+    var parts: [RunPart]?
 
     /// How the run ended, for the Lock Screen and the notification.
     var end: RunEnd { RunEnd(failed: type == "failed", text: text, title: title, ending: ending.flatMap(RunEnding.init), left: left) }
@@ -66,6 +58,19 @@ extension KnownModels {
     }
 }
 
+/// What a running job shows in the chat.
+@MainActor
+@Observable
+final class LiveRunState {
+    var steps = LiveSteps()
+    /// Its thinking, word by word, until the step ends.
+    var thought = ""
+    var progress: RunProgress?
+    var now = RunNow()
+    /// This computer says what it's doing while it does it. One that isn't updated yet only tells when a step is over.
+    var tellsNow = false
+}
+
 /// The phone's side of the build computer (build step 2): creates, wakes and talks to it.
 /// Keys never go to it directly: the phone stores them as locked E2B Secrets that E2B adds
 /// to outgoing requests (rule 1).
@@ -78,10 +83,16 @@ final class BuildComputer {
     var status: Status = .notSetUp
     /// The real reason behind the last failure, shown under "Details".
     var failureDetail: String?
+    /// Questions a running job waits on.
     var events: [String: [WorkerEvent]] = [:]
+    /// What each running job shows, by job. Each in an object of its own: a word of its thinking redraws one line, not the
+    /// whole chat (it did several times a second, which made the phone slow on long chats).
+    var runs: [String: LiveRunState] = [:]
+    /// The connection to Rocket's computer is down right now. Whatever runs there goes on.
+    var offline = false
     /// Tool names each running job used (to tell a clone or a plain answer from a new app version).
     var jobTools: [String: [String]] = [:]
-    /// What each running job is working on, in a few words, as the AI put it. A message sent along the way can change it.
+    /// What each running job is working on, in a few words, as the AI put it.
     var jobTitles: [String: String] = [:]
     /// Jobs that build by their nature (play a milestone, publish): they show "Building" from the start.
     var buildJobs: Set<String> = []
@@ -682,8 +693,25 @@ final class BuildComputer {
     func refreshLive(_ app: AppModel) async {
         guard status == .ready else { return }
         connectSocket(app)
-        await catchUp(app)
+        await syncRunning(app)
     }
+
+    /// Still not reached: again after 5, 10, 20, 30… seconds, for as long as Rocket is open.
+    private func tryAgain(_ app: AppModel) {
+        guard offline, retrying == nil else { return }
+        retrying = Task { [weak self] in
+            var pause = 5.0
+            while let self, self.offline, self.status == .ready, !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(pause))
+                pause = min(30, pause * 2)
+                guard self.offline, !Task.isCancelled else { break }
+                self.connectSocket(app)
+                await self.syncRunning(app)
+            }
+            self?.retrying = nil
+        }
+    }
+    @ObservationIgnored private var retrying: Task<Void, Never>?
 
     private func receive(_ task: URLSessionWebSocketTask, _ app: AppModel) {
         task.receive { [weak self] result in
@@ -691,6 +719,7 @@ final class BuildComputer {
                 guard let self else { return }
                 switch result {
                 case .success(.string(let s)):
+                    if self.offline { self.offline = false }
                     self.handle(s, app)
                     self.receive(task, app)
                 case .success:
@@ -700,10 +729,7 @@ final class BuildComputer {
                     // already replaced is left alone.)
                     guard self.socket === task else { return }
                     try? await Task.sleep(for: .seconds(3))
-                    if self.status == .ready, self.socket === task {
-                        self.connectSocket(app)
-                        await self.catchUp(app)
-                    }
+                    if self.status == .ready, self.socket === task { await self.refreshLive(app) }
                 }
             }
         }
@@ -727,19 +753,22 @@ final class BuildComputer {
     /// The app was deleted: its run no longer shows, now or after a relaunch.
     func forgetRun(_ slug: String) {
         guard let job = runningJob[slug] else { return }
-        runningJob[slug] = nil; jobStarted[job] = nil; events[slug] = nil; jobTools[job] = nil; jobTitles[job] = nil; buildJobs.remove(job)
+        runningJob[slug] = nil; jobStarted[job] = nil; events[slug] = nil; runs[job] = nil; jobTools[job] = nil; jobTitles[job] = nil; buildJobs.remove(job)
         live.finish(job: job, RunEnd(failed: true, text: "Stopped"))
     }
 
     /// Signed out or wiped: nothing about past runs stays on the phone.
     func forgetRunning() {
-        runningJob = [:]; jobStarted = [:]; events = [:]; jobTools = [:]; jobTitles = [:]; buildJobs = []
+        runningJob = [:]; jobStarted = [:]; events = [:]; runs = [:]; jobTools = [:]; jobTitles = [:]; buildJobs = []
         live.endLeftovers(except: [])
     }
 
     /// What Rocket's computer is working on right now, so a run started before the app was closed shows again.
     func syncRunning(_ app: AppModel) async {
-        guard isReady, let r = try? await call("GET", "/jobs") else { return }
+        guard isReady else { return }
+        // Not reached: asked again. Before, one miss right after opening Rocket and a run that was going didn't show at all.
+        guard let r = try? await call("GET", "/jobs") else { offline = true; tryAgain(app); return }
+        offline = false
         for run in LiveRun.list(r["jobs"]) where runningJob[run.slug] == nil && !endedJobs.contains(run.id) {
             if let at = run.startedAt { jobStarted[run.id] = at }
             if let thread = run.threadId { app.jobThreads[run.id] = thread }
@@ -747,6 +776,7 @@ final class BuildComputer {
             track(run.id, for: run.slug, building: run.building)
         }
         await catchUp(app)
+        tryAgain(app)
     }
 
     /// Marks a job as this project's running one, unless it already ended (a quick job's end can arrive before its start reply).
@@ -754,7 +784,16 @@ final class BuildComputer {
         guard !endedJobs.contains(job) else { return }
         if building { buildJobs.insert(job) }
         if jobStarted[job] == nil { jobStarted[job] = Date() }
+        if runs[job] == nil { runs[job] = LiveRunState() }
         runningJob[slug] = job
+    }
+
+    /// What this job shows. Never while drawing: it may make a new one.
+    private func state(_ job: String) -> LiveRunState {
+        if let s = runs[job] { return s }
+        let s = LiveRunState()
+        runs[job] = s
+        return s
     }
 
     /// Ends sent while the connection was down (the phone asleep, a network change) are read back from the job itself,
@@ -769,7 +808,7 @@ final class BuildComputer {
                 let chat = app.jobThreads[job] ?? app.chatKey(slug)
                 let read = await app.loadThread(slug, chat: chat)
                 guard runningJob[slug] == job else { continue }
-                if read, app.threads[chat]?.last?.role == .owner {
+                if read, app.threads[chat]?.last(where: { $0.aside != true })?.role == .owner {
                     // It never answered: say so (with Try again) instead of going quiet.
                     let end: [String: Any] = ["slug": slug, "jobId": job, "threadId": chat, "type": "failed",
                                               "message": "Rocket's computer restarted before this was finished. Try again to carry on."]
@@ -779,19 +818,25 @@ final class BuildComputer {
                     jobStarted[job] = nil
                     jobTitles[job] = nil
                     buildJobs.remove(job)
+                    runs[job] = nil
                     app.jobThreads[job] = nil
                     events[slug]?.removeAll { $0.jobId == job }
-                    let last = app.threads[chat]?.last { $0.role == .assistant }
+                    let last = app.threads[chat]?.last { $0.role == .assistant && $0.aside != true }
                     live.finish(job: job, RunEnd(failed: false, text: last?.text ?? "Its reply is in the chat.", ending: last?.ending.flatMap(RunEnding.init), left: last?.left))
                 }
                 continue
-            } catch { continue }
+            } catch {
+                // Not reached: the chat says so, and it's tried again until it answers. Before, a miss here was silent.
+                offline = true
+                continue
+            }
+            offline = false
             let status = r["status"] as? String ?? ""
             // Still working: show every step it took while the phone wasn't listening.
             if !["done", "failed", "stopped"].contains(status) {
                 guard runningJob[slug] == job else { continue }
                 if let title = r["title"] as? String { jobTitles[job] = title }
-                if let steps = ChatStep.list(r["steps"]) { replaceLiveSteps(slug: slug, job: job, steps: steps) }
+                read(r, slug: slug, job: job, app)
                 // A question asked while the app was closed gets its Approve card back.
                 if case .waiting(let rid, let hash, let action, _) = CheckIn.read(r),
                    !(events[slug] ?? []).contains(where: { $0.type == "needs_answer" && $0.requestId == rid }) {
@@ -814,28 +859,20 @@ final class BuildComputer {
         app.sendLeftWaiting()
     }
 
-    /// The live list for a running job, rebuilt from the job's own step record (questions waiting for you stay).
-    private func replaceLiveSteps(slug: String, job: String, steps: [ChatStep]) {
-        var list = events[slug, default: []]
-        let kept = list.filter { $0.jobId == job && $0.type != "progress" }
-        list.removeAll { $0.jobId == job }
-        jobTools[job] = steps.compactMap { $0.kind == "tool" ? $0.name : nil }
-        for st in steps {
-            var ev = WorkerEvent(type: "progress", text: "", jobId: job)
-            ev.kind = st.kind
-            switch st.kind {
-            case "tool":
-                let tool = st.name ?? ""
-                ev.tool = tool; ev.ok = st.ok ?? true; ev.target = st.target; ev.input = st.input; ev.output = st.output
-                ev.text = RunOutcome.stepLabel(tool: tool, ok: ev.ok)
-            default:
-                ev.text = st.text ?? ""
-            }
-            if ev.kind == "tool" || !ev.text.isEmpty { list.append(ev) }
+    /// Everything the computer has on a running job, onto what this phone already shows.
+    private func read(_ r: [String: Any], slug: String, job: String, _ app: AppModel) {
+        let run = state(job)
+        if r["stepCount"] != nil { run.tellsNow = true }
+        if let steps = ChatStep.list(r["steps"]) {
+            run.steps.read(steps, total: r["stepCount"] as? Int)
+            jobTools[job] = run.steps.items.compactMap { $0.step.kind == "tool" ? $0.step.name : nil }
         }
-        list.append(contentsOf: kept)
-        if list.count > 400 { list.removeFirst(list.count - 400) }
-        events[slug] = list
+        if let p = RunProgress(r["progress"]) { run.progress = p }
+        // Between two steps the AI thinks; a clock that already runs for that goes on.
+        if let now = RunNow(r["now"]) { run.now = now } else if run.now.text != nil { run.now = RunNow() }
+        if let n = r["contextTokens"] as? Int { app.recordContext((r["threadId"] as? String) ?? app.chatKey(slug), slug: slug, tokens: n) }
+        // What the AI answered in the chat, and how far the plan is, while this phone wasn't listening.
+        Task { await app.loadThread(slug, chat: app.jobThreads[job] ?? app.chatKey(slug)); await app.loadRoadmap(slug) }
     }
 
     private func handle(_ s: String, _ app: AppModel) {
@@ -845,6 +882,8 @@ final class BuildComputer {
             guard !endedJobs.contains(jobId) else { return }
             endedJobs.insert(jobId)
         }
+        // Something of a run that's over, still on its way: its reply already has it all.
+        else if endedJobs.contains(jobId) { return }
         // Jobs that belong to no project (watched-page notes): refresh their screen, no chat line.
         if slug.hasPrefix("_") {
             if type == "done" || type == "failed" { Task { await app.loadIntelligence() } }
@@ -855,52 +894,40 @@ final class BuildComputer {
         case "progress":
             let e = obj["event"] as? [String: Any] ?? [:]
             switch e["type"] as? String {
+            case "tool.start":
+                // A step can take half an hour (a test on a Mac): it shows from its first second, with a clock.
+                let run = state(jobId), text = StepLines.doing(tool: e["name"] as? String ?? "", about: e["about"] as? String, target: e["target"] as? String)
+                run.thought = ""
+                run.tellsNow = true
+                run.now = RunNow(text: text)
+                live.update(job: jobId, line: run.progress?.line ?? text)
             case "tool":
-                let tool = e["name"] as? String ?? ""
-                ev.tool = tool
-                ev.kind = "tool"
-                ev.ok = (e["ok"] as? Bool) ?? true
-                ev.target = e["target"] as? String
-                ev.input = e["input"] as? String
-                ev.output = e["output"] as? String
-                jobTools[jobId, default: []].append(tool)
-                ev.text = RunOutcome.stepLabel(tool: tool, ok: ev.ok, detail: e["detail"] as? String ?? "")
-                if tool == "canvas_add", ev.ok { Task { await app.canvasGrew(slug) } }
+                let tool = e["name"] as? String ?? "", ok = (e["ok"] as? Bool) ?? true
+                let step = ChatStep(kind: "tool", name: tool, ok: ok, target: e["target"] as? String, about: e["about"] as? String, input: e["input"] as? String, output: e["output"] as? String)
+                if jobTools[jobId]?.contains(tool) != true { jobTools[jobId, default: []].append(tool) }
+                add(step, obj, jobId)
+                state(jobId).now = RunNow()
+                if tool == "canvas_add", ok { Task { await app.canvasGrew(slug) } }
             case "thinking.delta":
-                // The AI is thinking right now: its words go into the live thought as they arrive.
-                let piece = e["text"] as? String ?? ""
-                guard !piece.isEmpty else { return }
-                var list = events[slug, default: []]
-                if let i = list.lastIndex(where: { $0.jobId == jobId }), list[i].kind == "thought", list[i].streaming {
-                    list[i].text += piece
-                } else {
-                    ev.kind = "thought"; ev.text = piece; ev.streaming = true
-                    list.append(ev)
-                    // The Lock Screen hears once per thought, not once per word.
-                    live.update(job: jobId, line: "Thinking", needsYou: false)
-                }
-                events[slug] = list
-                return
+                // The AI is thinking right now: its words show as they arrive.
+                state(jobId).thought += e["text"] as? String ?? ""
             case "thinking":
-                ev.kind = "thought"
-                ev.text = e["text"] as? String ?? ""
-                guard !ev.text.isEmpty else { return }
                 // The step ended: its whole thought replaces what streamed in.
-                if var list = events[slug], let i = list.lastIndex(where: { $0.jobId == jobId }), list[i].kind == "thought", list[i].streaming {
-                    list[i].text = ev.text
-                    list[i].streaming = false
-                    events[slug] = list
-                    return
-                }
-            case "compacted": ev.kind = "note"; ev.text = "Earlier messages summed up"
-            case "steered": ev.kind = "note"; ev.text = "Got your note: \((e["text"] as? String ?? "").prefix(80))"
+                state(jobId).thought = ""
+                add(ChatStep(kind: "thought", text: e["text"] as? String ?? ""), obj, jobId)
+            case "compacted": add(ChatStep(kind: "note", text: "Earlier messages summed up"), obj, jobId)
             case "text":
                 // The reply itself arrives with "done"; only the lines written between steps go in the list.
-                if e["final"] as? Bool == true { return }
-                ev.kind = "note"
-                ev.text = e["text"] as? String ?? ""
-            default: return
+                if e["final"] as? Bool != true { add(ChatStep(kind: "note", text: e["text"] as? String ?? ""), obj, jobId) }
+            case "progress":
+                guard let p = RunProgress(e) else { return }
+                state(jobId).progress = p
+                live.update(job: jobId, line: p.line)
+            case "answer": app.answered(slug, job: jobId, id: e["id"] as? String, text: e["text"] as? String ?? "")
+            case "plan": Task { await app.loadRoadmap(slug) }
+            default: break
             }
+            return
         case "needs_answer":
             let a = obj["action"] as? [String: Any] ?? [:]
             let input = a["input"] as? [String: Any] ?? [:]
@@ -934,7 +961,9 @@ final class BuildComputer {
             let n = obj["n"] as? Int
             let task = obj["task"] as? String ?? "a step"
             let left = obj["remaining"] as? Int
-            ev.text = "Step \(n.map(String.init) ?? ""): \(task)\(left.map { " · \($0) left" } ?? "")"
+            // Its line among the steps comes as a note.
+            live.update(job: jobId, line: "Step \(n.map(String.init) ?? ""): \(task)\(left.map { " · \($0) left" } ?? "")")
+            return
         case "failed":
             if runningJob[slug] == jobId { runningJob[slug] = nil }
             buildJobs.remove(jobId)
@@ -957,12 +986,14 @@ final class BuildComputer {
             return
         case "phone_request":
             guard let r = PhoneRequest(obj) else { return }
-            ev.text = r.tool == "canvas_file_get" ? "Reading a Canvas file" : r.tool == "canvas_file_put" ? "Adding a file to the Canvas"
+            let text = r.tool == "canvas_file_get" ? "Reading a Canvas file" : r.tool == "canvas_file_put" ? "Adding a file to the Canvas"
                 : r.tool == "preview_network" ? "Starting the project's computer"
                 : r.tool == "github_repos" ? "Looking through your GitHub repositories"
                 : r.tool == "web_fetch" ? Self.webLine(r.input["url"])
                 : "Asking your iPhone (\(r.tool.replacingOccurrences(of: "phone_", with: "").replacingOccurrences(of: "_", with: " ")))"
+            state(jobId).now = RunNow(text: text)
             app.phoneRequested(r)
+            return
         default: return
         }
         switch type {
@@ -970,18 +1001,21 @@ final class BuildComputer {
             live.finish(job: jobId, ev.end)
             // The live lines were only for the working card; a finished job's lines go, so the list never grows without end.
             events[slug]?.removeAll { $0.jobId == jobId }
+            runs[jobId] = nil
+            jobTools[jobId] = nil
             jobStarted[jobId] = nil
             jobTitles[jobId] = nil
-            return
         default:
-            // The Lock Screen gets a short line, never a whole thought.
-            live.update(job: jobId, line: ev.kind == "thought" ? "Thinking" : ev.text, needsYou: type == "needs_answer")
+            live.update(job: jobId, line: ev.text, needsYou: true)
+            if let r = ev.requestId, events[slug, default: []].contains(where: { $0.type == "needs_answer" && $0.requestId == r }) { return }
+            events[slug, default: []].append(ev)
         }
-        var list = events[slug, default: []]
-        if type == "needs_answer", let r = ev.requestId, list.contains(where: { $0.type == "needs_answer" && $0.requestId == r }) { return }
-        list.append(ev)
-        if list.count > 400 { list.removeFirst(list.count - 400) }
-        events[slug] = list
+    }
+
+    private func add(_ step: ChatStep, _ obj: [String: Any], _ job: String) {
+        let run = state(job), no = (obj["event"] as? [String: Any])?["no"] as? Int ?? obj["no"] as? Int
+        if no != nil { run.tellsNow = true }
+        run.steps.add(step, no: no)
     }
 
     /// The finished run's steps and time, for the reply's "Worked for" line (the phone's own clock when the build computer sent none).
@@ -991,6 +1025,7 @@ final class BuildComputer {
         ev.unread = obj["unread"] as? [String]
         ev.ending = obj["ending"] as? String
         ev.left = obj["left"] as? String
+        ev.parts = RunPart.list(obj["parts"])
         ev.contextTokens = obj["contextTokens"] as? Int
         ev.title = (obj["title"] as? String) ?? jobTitles[ev.jobId]
         ev.workedMs = (obj["workedMs"] as? Int) ?? jobStarted[ev.jobId].map { Int(Date().timeIntervalSince($0) * 1000) }
