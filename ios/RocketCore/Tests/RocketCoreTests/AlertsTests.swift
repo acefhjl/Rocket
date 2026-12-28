@@ -7,6 +7,8 @@ final class AlertsTests: XCTestCase {
         XCTAssertEqual(d.thread, "club-scores"); XCTAssertEqual(d.kind, .done); XCTAssertEqual(d.title, "Club Scores: done")
         let f = AlertPlan.ended(project: "Club Scores", slug: "club-scores", job: "j2", RunEnd(failed: true, text: ""))
         XCTAssertEqual(f.body, "Open Rocket to see why.")
+        let said = AlertPlan.answered(project: "Club Scores", slug: "club-scores", id: "m1", text: "**Four** of nine parts are done.")
+        XCTAssertEqual(said, AlertPlan(kind: .answer, title: "Club Scores: an answer", body: "Four of nine parts are done.", thread: "club-scores", id: "said-m1"))
         let a = AlertPlan.needsYou(project: "P", slug: "p", requestId: "r", action: "delete table", deletesData: true)
         XCTAssertTrue(a.body.contains("only be approved inside Rocket"))
         XCTAssertEqual(AlertPlan.approvedFollowUp(project: "P", slug: "p", requestId: "r", ok: true, approved: true).body, "Approved, building again.")
