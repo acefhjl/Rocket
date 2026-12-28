@@ -900,6 +900,8 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
     job.left = e?.left
   }
 
+  /** Messages sent along the way that were taken ("<job> <message>"). */
+  const steered = new Set<string>()
   /** Runs whose own message isn't in the chat yet (they wait in line, or are just starting): what's said to them comes after it. */
   const opening = new Map<string, { done: Promise<void>; open: () => void }>()
 
@@ -2389,6 +2391,9 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
         const j = jobs.get(m[1])
         const text = typeof b.text === 'string' ? b.text.trim().slice(0, 20_000) : ''
         if (!text) return { status: 400, body: { error: 'bad request' } }
+        // The phone sends it again when it didn't hear back: it's still one message.
+        const known = ID.test(b.messageId ?? '') && j ? `${j.id} ${b.messageId}` : undefined
+        if (known && steered.has(known)) return { status: 200, body: { ok: true } }
         const images = cleanImages(b.images)
         if (images === null) return { status: 400, body: { error: 'Attach up to 6 photos, each under 5 MB.' } }
         const files = cleanFiles(b.files)
@@ -2398,6 +2403,7 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
         if (!j || over()) return late
         const notes = [images.length ? await saveChatPhotos(projectDir(j.slug), images) : '', files.length ? await saveChatFiles(projectDir(j.slug), files) : ''].filter(Boolean)
         if (over()) return late
+        if (known) { if (steered.has(known)) return { status: 200, body: { ok: true } }; steered.add(known) }
         ;(j.inbox ??= []).push({ ...(ID.test(b.messageId ?? '') ? { id: b.messageId } : {}), text: [text, ...notes].join('\n\n'), said: text, ...(images.length ? { images } : {}) })
         // The work keeps its name: "so what's left?" called a rebuild of a whole app "Explain slow roadmap progress" (27 Dec).
         const thread = ID.test(b.threadId ?? '') ? b.threadId : j.threadId ?? j.slug

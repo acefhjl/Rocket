@@ -159,6 +159,8 @@ describe('a question while it works', () => {
     const messageId = randomUUID()
     const s = await t.call('POST', `/jobs/${id}/steer`, { text: question, threadId: 'demo', messageId })
     expect(s.status).toBe(200)
+    // A phone that didn't hear back sends it again: it stays one message (the chat below has it once).
+    expect((await t.call('POST', `/jobs/${id}/steer`, { text: question, threadId: 'demo', messageId })).status).toBe(200)
     go()
     return { id, messageId, done: await t.waitFor(id) }
   }
@@ -168,7 +170,7 @@ describe('a question while it works', () => {
     let asked = ''
     const { done, messageId } = await ask([
       () => look,
-      (i) => { asked = last(i.messages); return { text: 'Three parts are left: reader, translation and export.', ...look } },
+      (i) => { asked = last(i.messages); expect(asked.split('So what’s left after that')).toHaveLength(2); return { text: 'Three parts are left: reader, translation and export.', ...look } },
       () => ({ text: 'All done.' }),
     ])
     expect(asked).toMatch(/begin your next message with your answer[\s\S]*: So what’s left after that/)

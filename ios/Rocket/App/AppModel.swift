@@ -1102,6 +1102,7 @@ final class AppModel {
         guard !text.isEmpty, threads[key]?.contains(where: { $0.id == id }) != true else { return }
         threads[key, default: []].append(ChatMessage(id: id, threadId: key, parentId: threads[key]?.last?.id, role: .assistant, provenance: .agent,
                                                      text: SecretScrubber.scrub(text), aside: true))
+        tellAnswer(slug, id: id, text: text)
     }
 
     /// Called by the build computer when a change finishes or fails.

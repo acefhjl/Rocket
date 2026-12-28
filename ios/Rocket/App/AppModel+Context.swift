@@ -160,11 +160,24 @@ extension AppModel {
             await self.sendChat(typed, slug: slug, milestoneId: self.chat(slug, key)?.milestoneId, images: images, files: files, chat: key)
         }
         guard let job = buildComputer.runningJob[slug] else { await ordinary(); return }
-        do {
-            var body: [String: Any] = ["text": clean, "threadId": key, "messageId": mine.id]
-            body.attach(images, files)
-            _ = try await buildComputer.call("POST", "/jobs/\(job)/steer", body)
-        } catch { await ordinary() }
+        var body: [String: Any] = ["text": clean, "threadId": key, "messageId": mine.id]
+        body.attach(images, files)
+        // Out of reach for a moment (a tunnel, a lift): again, for a minute or so. The computer takes a message once, however
+        // often it's sent. Before, one lost try made it a new request that waited for the whole run to end.
+        for pause in [0.0, 2, 5, 10, 20, 30] {
+            if pause > 0 { try? await Task.sleep(for: .seconds(pause)) }
+            guard buildComputer.runningJob[slug] == job else { break }
+            do {
+                _ = try await buildComputer.call("POST", "/jobs/\(job)/steer", body)
+                return
+            } catch {
+                // It answered: that run is over, or doesn't take messages.
+                if let f = error as? FriendlyError, f.detail.contains("HTTP 4") { break }
+                buildComputer.offline = true
+                Task { await buildComputer.refreshLive(self) }
+            }
+        }
+        await ordinary()
     }
 
     /// Queue: runs as a new message once the current job finishes.

@@ -10,6 +10,8 @@ final class LiveBuilds {
     private var activities: [String: Activity<BuildActivityAttributes>] = [:]   // job id -> card
     /// When each card last changed: at most one change every 3 seconds (questions for you go at once).
     private var lastUpdate: [String: Date] = [:]
+    /// The newest line of a card that changed less than 3 seconds ago.
+    private var waiting: [String: Task<Void, Never>] = [:]
     /// The card's text stays short (iOS refuses a card bigger than 4 KB, and then it sticks on "Building").
     private static func short(_ s: String) -> String { s.count > 160 ? String(s.prefix(157)) + "…" : s }
 
@@ -57,7 +59,16 @@ final class LiveBuilds {
 
     func update(job: String, line: String, needsYou: Bool = false) {
         guard let a = activities[job], !line.isEmpty else { return }
-        if !needsYou, let last = lastUpdate[job], Date().timeIntervalSince(last) < 3 { return }
+        waiting[job]?.cancel(); waiting[job] = nil
+        if !needsYou, let last = lastUpdate[job], Date().timeIntervalSince(last) < 3 {
+            // Too soon after the one before: a moment later. It used to be dropped, and when that was the start of a step of
+            // half an hour, the card named the step before it all that time.
+            waiting[job] = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(3.1 - Date().timeIntervalSince(last)))
+                if !Task.isCancelled { self?.update(job: job, line: line) }
+            }
+            return
+        }
         lastUpdate[job] = Date()
         var s = a.content.state
         s.line = Self.short(line)
@@ -77,6 +88,7 @@ final class LiveBuilds {
     func finish(job: String, _ end: RunEnd) {
         guard let a = activities.removeValue(forKey: job) else { return }
         lastUpdate[job] = nil
+        waiting.removeValue(forKey: job)?.cancel()
         var s = a.content.state
         let plan = AlertPlan.ended(project: "", slug: "", job: job, end)
         s.phase = end.failed ? "Didn't work" : end.ending == .needsOwner ? "Needs you" : end.ending == .unfinished ? "Not finished" : "Done"

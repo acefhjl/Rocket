@@ -693,21 +693,20 @@ final class BuildComputer {
     func refreshLive(_ app: AppModel) async {
         guard status == .ready else { return }
         connectSocket(app)
-        await catchUp(app)
-        await tryAgain(app)
+        await syncRunning(app)
     }
 
-    /// Still not reached: again after 5, 10, 20, 30… seconds, for as long as Rocket is open and something runs there.
-    private func tryAgain(_ app: AppModel) async {
+    /// Still not reached: again after 5, 10, 20, 30… seconds, for as long as Rocket is open.
+    private func tryAgain(_ app: AppModel) {
         guard offline, retrying == nil else { return }
         retrying = Task { [weak self] in
             var pause = 5.0
-            while let self, self.offline, self.status == .ready, !self.runningJob.isEmpty, !Task.isCancelled {
+            while let self, self.offline, self.status == .ready, !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(pause))
                 pause = min(30, pause * 2)
                 guard self.offline, !Task.isCancelled else { break }
                 self.connectSocket(app)
-                await self.catchUp(app)
+                await self.syncRunning(app)
             }
             self?.retrying = nil
         }
@@ -766,7 +765,10 @@ final class BuildComputer {
 
     /// What Rocket's computer is working on right now, so a run started before the app was closed shows again.
     func syncRunning(_ app: AppModel) async {
-        guard isReady, let r = try? await call("GET", "/jobs") else { return }
+        guard isReady else { return }
+        // Not reached: asked again. Before, one miss right after opening Rocket and a run that was going didn't show at all.
+        guard let r = try? await call("GET", "/jobs") else { offline = true; tryAgain(app); return }
+        offline = false
         for run in LiveRun.list(r["jobs"]) where runningJob[run.slug] == nil && !endedJobs.contains(run.id) {
             if let at = run.startedAt { jobStarted[run.id] = at }
             if let thread = run.threadId { app.jobThreads[run.id] = thread }
@@ -774,6 +776,7 @@ final class BuildComputer {
             track(run.id, for: run.slug, building: run.building)
         }
         await catchUp(app)
+        tryAgain(app)
     }
 
     /// Marks a job as this project's running one, unless it already ended (a quick job's end can arrive before its start reply).

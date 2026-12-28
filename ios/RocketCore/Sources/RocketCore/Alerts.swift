@@ -14,6 +14,11 @@ public struct AlertPlan: Equatable, Sendable {
         self.kind = kind; self.title = title; self.body = body; self.thread = thread; self.id = id
     }
 
+    /// The AI answered a question that was sent while it works; it's still working.
+    public static func answered(project: String, slug: String, id: String, text: String) -> AlertPlan {
+        AlertPlan(kind: .answer, title: "\(project): an answer", body: short(text, or: "Open Rocket to read it."), thread: slug, id: "said-\(id)")
+    }
+
     /// How a run ended, in the same words as the alert Rocket's computer sends when this phone can't (alerts.ts).
     public static func ended(project: String, slug: String, job: String, _ end: RunEnd) -> AlertPlan {
         let about = end.title.flatMap { $0.isEmpty ? nil : "\($0): " } ?? ""

@@ -183,7 +183,7 @@ extension AppModel {
                 demoRun("Add member logins", minutes: 2, now: "Making the login page", for: 40, steps: Array(DemoData.steps.prefix(3)))
             }
         }
-        if ["workspace-newer", "settings-newer"].contains(LaunchOptions.screen ?? "") { newer = NewerVersion(build: 412, url: NewerVersion.download) }
+        if ["workspace-newer", "settings-newer"].contains(LaunchOptions.screen ?? "") { newer = NewerVersion(build: 412) }
         if LaunchOptions.screen == "settings" { newerLooked = Date() }
         if LaunchOptions.screen == "workspace-stay-awake" { StayAwake.shared.working = true }
         if LaunchOptions.args.contains("-heartbeat") { Self.heartbeat() }

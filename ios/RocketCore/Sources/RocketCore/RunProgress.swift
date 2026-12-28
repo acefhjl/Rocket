@@ -150,6 +150,8 @@ public struct NewerVersion: Equatable, Sendable {
     public var build: Int
     public var url: URL
 
+    public init(build: Int, url: URL = NewerVersion.download) { self.build = build; self.url = url }
+
     /// Always the same place, whichever version it holds.
     public static let download = URL(string: "https://github.com/2c2bhdhw9z-cell/Rocket/releases/download/ipa-latest/Rocket.ipa")!
     public static let address = URL(string: "https://api.github.com/repos/2c2bhdhw9z-cell/Rocket/releases/tags/ipa-latest")!
@@ -161,6 +163,6 @@ public struct NewerVersion: Equatable, Sendable {
         guard let mine = Int(current), mine > 1, let name = release?["name"] as? String,
               let r = name.range(of: #"build (\d+)"#, options: .regularExpression), let build = Int(name[r].dropFirst("build ".count)), build > mine,
               let assets = release?["assets"] as? [[String: Any]], assets.contains(where: { $0["name"] as? String == "Rocket.ipa" }) else { return nil }
-        return NewerVersion(build: build, url: download)
+        return NewerVersion(build: build)
     }
 }
