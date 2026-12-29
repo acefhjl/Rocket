@@ -118,7 +118,7 @@ extension AppModel {
         if let say { addLocalMessage(say, to: slug) }
         guard await buildComputer.ensureReady(self) else { return false }
         do {
-            try await knowModel()
+            try await knowModel(slug)
             try await ensureOpen(slug)
             let r = try await buildComputer.call("POST", path, try aiBody(slug, extra))
             if let job = r["jobId"] as? String {
@@ -437,6 +437,7 @@ extension AppModel {
             // Keep messages typed on this phone that haven't reached rocket-data yet (by id, so a reply is never doubled).
             threads[key] = ChatMerge.merge(saved: lines, local: local, hidden: hidden)
         }
+        Task { await settleModel(slug, key) }
         return true
     }
 
@@ -489,6 +490,7 @@ extension AppModel {
             list.append(ChatThread(id: id, projectSlug: slug, title: title, milestoneId: currentChat(slug)?.milestoneId,
                                    continuedFrom: key, branch: currentChat(slug)?.branch ?? "main", summary: r["summary"] as? String))
             chatLists[slug] = list
+            passModel(slug, from: key, to: id)
             activeChat[slug] = id
             return true
         } catch { show(error); return false }
@@ -521,6 +523,7 @@ extension AppModel {
             var list = chats(slug)
             list.append(ChatThread(id: id, projectSlug: slug, title: title, branch: branch, forkedFrom: key))
             chatLists[slug] = list
+            passModel(slug, from: key, to: id)
             activeChat[slug] = id
         } catch { show(error) }
     }

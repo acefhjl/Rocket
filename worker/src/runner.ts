@@ -176,28 +176,41 @@ export async function quickBuild(i: QuickBuildInput): Promise<QuickBuildResult> 
 }
 
 /** In a project's .rocket folder but no part of its versions: the files and photos the owner sent in the chat. */
-const SENT = new Set(['files', 'attachments'])
+const SENT = ['.rocket/files', '.rocket/attachments']
+
+/** The .env files git leaves alone, wherever they are, except in folders it leaves alone altogether (node_modules). */
+async function ignoredSettings(g: (a: string[]) => Promise<string>): Promise<string[]> {
+  const all = (await g(['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--', ':(glob)**/.env*']).catch(() => '')).split('\0').filter(Boolean)
+  const folders = [...new Set(all.map((f) => path.posix.dirname(f)).filter((d) => d !== '.'))]
+  const out = folders.length ? (await g(['-c', 'core.quotePath=false', 'check-ignore', '--', ...folders]).catch(() => '')).split('\n') : []
+  const skip = new Set(out)
+  return all.filter((f) => !skip.has(path.posix.dirname(f)))
+}
+
+/** Empties a folder, except .git and `keep` (paths in it). */
+async function clear(root: string, keep: Set<string>, at = '') {
+  for (const e of await fs.readdir(path.join(root, at), { withFileTypes: true })) {
+    const rel = at ? `${at}/${e.name}` : e.name
+    if (rel === '.git' || keep.has(rel)) continue
+    if (e.isDirectory() && [...keep].some((k) => k.startsWith(`${rel}/`))) await clear(root, keep, rel)
+    else await fs.rm(path.join(root, rel), { recursive: true, force: true })
+  }
+}
 
 /** A restore is a new commit that puts the files back as they were at a checkpoint (step 2). */
 export async function restoreTo(projectDir: string, sha: string, opts: { allowFileProtocol?: boolean } = {}): Promise<string> {
   const g = (a: string[]) => git(projectDir, a, opts)
   if (!/^[0-9a-f]{7,40}$/.test(sha)) throw new Error('bad checkpoint id')
   await g(['rm', '-r', '-q', '--cached', '.'])
-  // Settings git was told to leave alone (.env) aren't in any version either, so nothing could put them back.
-  const settings = new Set((await g(['ls-files', '--others', '--ignored', '--exclude-standard', '--', ':(glob).env*']).catch(() => '')).split('\n').filter(Boolean))
-  for (const e of await fs.readdir(projectDir)) {
-    if (e === '.git' || settings.has(e)) continue
-    const at = path.join(projectDir, e)
-    if (e === '.rocket' && (await fs.lstat(at)).isDirectory()) {
-      for (const x of await fs.readdir(at)) if (!SENT.has(x)) await fs.rm(path.join(at, x), { recursive: true, force: true })
-    } else await fs.rm(at, { recursive: true, force: true })
-  }
+  // Settings git was told to leave alone (.env, also app/.env) aren't in any version either, so nothing could put them back.
+  const settings = await ignoredSettings(g)
+  await clear(projectDir, new Set([...settings, ...SENT]))
   await g(['checkout', sha, '--', '.'])
   // An older .gitignore may not know them, and they must never be saved with the app.
-  if (settings.size) {
+  if (settings.length) {
     const exclude = path.join(projectDir, '.git', 'info', 'exclude')
     const cur = await fs.readFile(exclude, 'utf8').catch(() => '')
-    const missing = [...settings].map((s) => `/${s}`).filter((l) => !cur.split('\n').includes(l))
+    const missing = settings.map((s) => `/${s}`).filter((l) => !cur.split('\n').includes(l))
     if (missing.length) {
       await fs.mkdir(path.dirname(exclude), { recursive: true })
       await fs.writeFile(exclude, `${cur}${cur && !cur.endsWith('\n') ? '\n' : ''}${missing.join('\n')}\n`)

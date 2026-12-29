@@ -347,6 +347,9 @@ public struct ChatThread: Codable, Equatable, Identifiable, Hashable, Sendable {
     public var hidden: [String]?
     /// Who gave it its title: a NameSource, or nil in files from older versions.
     public var titleSource: String?
+    /// The AI model this chat works with and how hard it thinks (see `pick`). Nil before its first message.
+    public var model: String?
+    public var thinking: String?
 
     public init(id: String = UUID().uuidString.lowercased(), projectSlug: String, title: String,
                 milestoneId: String? = nil, continuedFrom: String? = nil, continuedIn: String? = nil,

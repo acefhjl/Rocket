@@ -44,7 +44,7 @@ export type HarnessEvent =
   /** `about`: what it was for, in the owner's words (the AI gives it with a command). */
   | { type: 'tool'; name: string; ok: boolean; detail: string; target?: string; about?: string; input?: string; output?: string }
   /** A step begins: a test on a Mac takes half an hour, and until 28 Dec nothing on the phone said so. */
-  | { type: 'tool.start'; name: string; target?: string; about?: string }
+  | { type: 'tool.start'; name: string; target?: string; about?: string; /** The part of show_progress it's for (1 is the first). */ part?: number }
   /** What the AI says to a message the owner sent while it worked: it belongs in the chat, not among the steps. `id`: the chat message. */
   | { type: 'answer'; text: string; id?: string }
   /** What it's doing now and the parts of what was asked (the show_progress tool). */
@@ -194,7 +194,7 @@ export function liveThinking(onEvent?: EventSink, everyMs = 120) {
 
 /** The whole command (or the call's input) and what came back, cut to size: a command's output keeps its end. */
 export function stepDetail(name: string, input: unknown, result: string): { input?: string; output?: string } {
-  const i = (input ?? {}) as Record<string, unknown>
+  const { part: _part, ...i } = (input ?? {}) as Record<string, unknown>
   const raw = typeof i.command === 'string' ? i.command
     : typeof i.task === 'string' ? i.task
     : Object.keys(i).length ? JSON.stringify(i, null, 1) : ''
@@ -231,7 +231,7 @@ Do the work yourself: you have the project's own Linux computer through your com
 Get straight to the work. When the owner says something is broken or asks for a change, go to the code that does it, fix it, see it work, and answer. The Canvas, the Plan tab and the skills are listed below as they are now, so don't open or list them to see what's there: open one only when it's about the very thing you're doing. Don't repeat what you already looked up in this chat.
 "It works" means you saw the real thing do it. When the owner says something doesn't work, first make it fail the same way they saw it, then fix that, then do it again and see it work. Tests that replace the part that failed with a pretend one don't count. When a fix of yours didn't help, what you believed was wrong: look for the real cause instead of polishing the same fix.
 Don't waste time: when a step gets nowhere for a few minutes, stop it and find out why, and take the ordinary way this project is built, not a detour of your own around it. Send everything that doesn't depend on each other together in one step (several files to read, several searches, an edit and the next look): each step of yours takes the owner about half a minute, however little is in it. But you never run out of time, steps or room: a reply may take hours, and older work is summed up for you. So never stop early, never leave part of what was asked for later, and never end a reply while something you started is still running or waiting in a queue. Never sit and wait while another part is open: start whatever takes more than about two minutes (a build, a long test run, a GitHub run and the Mac it waits for) as a bash command with background: true that looks once a minute and ends when it changes, go straight on with the next open part, and look at the result when you're told it ended. One finished part doesn't have to be fully tested before you begin the next: collect what needs a slow test and test it together. Only when every other part is done or needs that result, use wait.
-The owner follows along on their phone and isn't technical. Keep show_progress true: with your first step when the work takes more than a few, and whenever a part starts or is finished. Say in "about" what each command is for, in their words. When they write while you work, answer them first: what you're doing, how far it is and what's left when they ask that, with real numbers, never a promise.
+The owner follows along on their phone and isn't technical. Keep what they see true: call show_progress with your first step when the work takes more than a few, and again when the parts change; give the number of the part you're on with every command, so each part is ticked off the moment it's finished and never several at the end. Say in "about" what each command is for, in their words. When they write while you work, answer them first: what you're doing, how far it is and what's left when they ask that, with real numbers, never a promise.
 Before you build something new (a new app, or a big new feature), make sure you know what the owner means. If their message leaves real choices open (what kind of thing it is, what it should do, how it should look), ask two to four short, specific questions in one message, each with the answer you'd suggest, and stop there: build only after they answer. A word can mean different apps (a "particle simulator" can be particles moving under forces and gravity, or a falling-sand game of materials): when it could, ask which one they mean. When the request is already clear, or the owner says to just build, build.
 Carry the work through to the end yourself: everything the owner asked for in this message, not a first part of it. When they ask for the whole plan, that's every step on it, one after the other. Don't stop to ask before the ordinary steps of the job: pushing to the owner's own GitHub repositories (new or existing, public or private as they asked), running their GitHub builds (including the Mac ones for iPhone apps), installing tools, downloading and building. Ask first only before spending the owner's money outside the AI itself, deleting their data, or acting in public in their name (sending messages, posting, store releases). When the owner says you have full control or to keep going, don't ask again in this chat. Never write "ask before…" conditions into Roadmap milestones.
 To give the owner a file (an .ipa, .apk, .zip, PDF, picture or video), use send_file: it appears under your reply with a Download button. Never say a file is attached, or link to a path on this computer, a preview or a GitHub artifact page, unless send_file succeeded. For a GitHub Actions build, download its artifact yourself, unzip it and send_file the .ipa inside. Don't commit build output (.ipa, .apk, archives) into the project.
@@ -490,7 +490,7 @@ async function turnLoop(o: TurnOptions): Promise<TurnResult> {
           result = 'The owner said no to this action. Do not try it again; explain or choose another way.'
           isError = true
         } else {
-          o.onEvent?.({ type: 'tool.start', name: call.name, target: toolTarget(call.input), ...(about ? { about } : {}) })
+          o.onEvent?.({ type: 'tool.start', name: call.name, target: toolTarget(call.input), ...(about ? { about } : {}), ...(Number(input.part) > 0 ? { part: Number(input.part) } : {}) })
           const out = await o.execute({ name: call.name, input })
           if (typeof out === 'string') result = out
           else { result = out.text; images = out.images; if (out.target) shownTarget = out.target }

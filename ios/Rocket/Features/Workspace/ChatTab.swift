@@ -529,7 +529,7 @@ struct MessageRow: View, Equatable {
     private var reply: some View {
         let steps = message.steps ?? []
         let opens = steps.contains { !StepLines.isBlank($0) }
-        let failed = model.failedReplies.contains(message.id)
+        let failed = model.failedReplies.contains(message.id), stopped = failed && RunEnd.stopped(message.text)
         let plan = model.isPlan(message)
         let finished = model.finishedReplies.contains(message.id)
         let ending = message.ending.flatMap(RunEnding.init)
@@ -538,7 +538,7 @@ struct MessageRow: View, Equatable {
             if failed || plan || finished || opens || open || (message.workedMs ?? 0) >= 1000 {
                 Button { withAnimation(.smooth(duration: 0.25)) { showSteps.toggle() } } label: {
                     StatusLine(ic: plan || finished ? "plan" : "chat", title: finished ? "Every step" : plan ? "Plan" : message.title ?? worked,
-                               word: failed ? "Didn’t work" : plan ? "Ready" : finished ? "Done" : WorkTitle.ended(ending, ms: message.title == nil ? nil : message.workedMs), pulse: failed ? .failed : open ? .need : .done, open: opens ? showSteps : nil)
+                               word: stopped ? "You stopped it" : failed ? "Didn’t work" : plan ? "Ready" : finished ? "Done" : WorkTitle.ended(ending, ms: message.title == nil ? nil : message.workedMs), pulse: stopped ? .next : failed ? .failed : open ? .need : .done, open: opens ? showSteps : nil)
                         .frame(minHeight: 28).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).allowsHitTesting(opens)
@@ -634,12 +634,12 @@ struct MessageRow: View, Equatable {
 
     /// For words that are still coming in: not kept (each is different), and without looking for links.
     static func plain(_ s: String) -> AttributedString {
-        (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(s)
+        (try? AttributedString(markdown: CodeWords.paired(s), options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(s)
     }
 
     private static func makeRich(_ s: String) -> AttributedString {
         let opts = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        if var a = try? AttributedString(markdown: s, options: opts) {
+        if var a = try? AttributedString(markdown: CodeWords.paired(s), options: opts) {
             // Plain addresses become tappable too.
             if let det = linkDetector {
                 let plain = String(a.characters)

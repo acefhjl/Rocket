@@ -83,7 +83,7 @@ struct LiveThought: View {
         // The end of a long thought: that's what is being read, and drawing all of it for every word is slow.
         let words = StepLines.tidyThought(run.thought)
         if !StepLines.isBlank(ChatStep(kind: "thought", text: words)) {
-            Text(MessageRow.plain(words.count > 1200 ? "…" + words.suffix(1200) : words)).tkFont(15).lineSpacing(2).foregroundStyle(Color.soft)
+            Text(MessageRow.plain(CodeWords.end(of: words))).tkFont(15).lineSpacing(2).foregroundStyle(Color.soft)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityLabel("Thinking")
         }

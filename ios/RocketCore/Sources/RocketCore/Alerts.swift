@@ -70,6 +70,9 @@ public struct RunEnd: Equatable, Sendable {
         self.failed = failed; self.text = text; self.title = title; self.ending = ending
         self.left = left.flatMap { $0.isEmpty ? nil : $0 }
     }
+
+    /// The owner stopped it themselves: that's no failure, and nothing waits for them.
+    public static func stopped(_ text: String) -> Bool { text == "Stopped." || text == "Stopped" }
 }
 
 /// The signing certificate's end date: warnings 30, 7 and 1 day ahead (plan, Part 4).

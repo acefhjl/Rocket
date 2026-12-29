@@ -15,12 +15,12 @@ extension AppModel {
         UserDefaults.standard.set(contextMeasured, forKey: "contextMeasured")
     }
 
-    /// The selected model's whole context window (its provider's list, else the catalog). Nil when nobody has said it.
-    var contextWindow: Int? { ChatContext.window(model: settings.builderModel, listed: buildComputer.models) }
+    /// The whole context window of the chat's model (its provider's list, else the catalog). Nil when nobody has said it.
+    func contextWindow(_ slug: String) -> Int? { ChatContext.window(model: modelId(slug), listed: buildComputer.models) }
 
     /// Tokens the next message carries and whether that's the API's count (true) or an estimate.
     func contextUsed(_ slug: String) -> (tokens: Int, measured: Bool) {
-        if demo, ["workspace-context", "workspace-context-detail", "workspace-chat-tools", "workspace-scrolled"].contains(LaunchOptions.screen ?? "") { return (Int(Double(contextWindow ?? 200_000) * 0.87), true) }
+        if demo, ["workspace-context", "workspace-context-detail", "workspace-chat-tools", "workspace-scrolled"].contains(LaunchOptions.screen ?? "") { return (Int(Double(contextWindow(slug) ?? 200_000) * 0.87), true) }
         let m = contextMeasured[chatKey(slug)]
         let fixed = contextParts[slug].map { $0.reduce(0) { $0 + $1.tokens } } ?? 6_000
         return ChatContext.used(measured: m?.first, measuredCount: m?.last ?? 0, visible: visibleThread(slug), fixedParts: fixed)
@@ -39,7 +39,7 @@ extension AppModel {
     }
 
     func contextFraction(_ slug: String) -> Double? {
-        ChatContext.fraction(used: contextUsed(slug).tokens, window: contextWindow)
+        ChatContext.fraction(used: contextUsed(slug).tokens, window: contextWindow(slug))
     }
 
     /// The one percentage every context meter shows; nil when nobody has said how much the model reads.
@@ -60,14 +60,15 @@ extension AppModel {
         guard await buildComputer.ensureReady(self) else { return }
         busy = true; defer { busy = false }
         do {
-            try await knowModel()
+            await settleModel(slug, key)
+            try await knowModel(slug, chat: key)
             try await ensureOpen(slug)
             let history: [[String: String]] = part.older.map { m in
                 m.role == .owner ? ["role": "user", "content": m.text] : ["role": "assistant", "content": m.text]
             }
             var body: [String: Any] = ["slug": slug, "threadId": key, "throughId": part.throughId, "history": history,
                                        "spentUsd": spentThisMonth, "timeZone": settings.timeZone]
-            addBuilder(slug, to: &body)
+            addBuilder(slug, chat: key, to: &body)
             let r = try await buildComputer.call("POST", "/chats/compact", body)
             guard let summary = r["summary"] as? String else { return }
             setChat(slug, key) { $0.compactSummary = summary; $0.compactedThrough = part.throughId }
@@ -253,7 +254,7 @@ extension AppModel {
         if buildComputer.runningJob[slug] == nil { sendNextWaiting(slug) }
     }
 
-    private func setChat(_ slug: String, _ key: String, _ change: (inout ChatThread) -> Void) {
+    func setChat(_ slug: String, _ key: String, _ change: (inout ChatThread) -> Void) {
         // Never re-create a deleted chat from a stale context update.
         guard !deletedChatIds.contains(key) else { return }
         var list = chats(slug)

@@ -53,7 +53,7 @@ export interface ServerOptions {
 }
 
 /** Who's asking, as the proxy in front of this computer says it (earlier addresses in the list are the caller's own words). */
-const callerOf = (req: http.IncomingMessage) => String(req.headers['fly-client-ip'] ?? '') || String(req.headers['x-forwarded-for'] ?? '').split(',').pop()!.trim() || req.socket.remoteAddress || ''
+const callerOf = (req: http.IncomingMessage) => String(req.headers['fly-client-ip'] ?? '') || String(req.headers['x-forwarded-for'] ?? '').split(',').pop()!.trim()
 
 /** Failed tries of the last minute, by caller. */
 class Refusals {
@@ -62,7 +62,8 @@ class Refusals {
   private good?: string
   constructor(private readonly most = 20, private readonly ms = 60_000) {}
   private recent(who: string) { return (this.at.get(who) ?? []).filter((t) => Date.now() - t < this.ms) }
-  tooMany(who: string, signIn: string) { return this.recent(who).length >= this.most && this.good !== hashedSecret(signIn) }
+  /** `who` empty: the proxy didn't say, so everyone counts together, and one of them must not shut out the rest. */
+  tooMany(who: string, signIn: string) { return this.recent(who).length >= (who ? this.most : this.most * 15) && this.good !== hashedSecret(signIn) }
   right(signIn: string) { this.good = hashedSecret(signIn) }
   add(who: string) {
     if (this.at.size > 1000) for (const k of [...this.at.keys()]) if (!this.recent(k).length) this.at.delete(k)
@@ -98,9 +99,11 @@ export function createServer(secrets: string | SecretStore, handlers: Handlers, 
       if (opts.verifyOwner) {
         // Every try is a question to GitHub, and anyone can reach this address: someone who keeps failing has to wait.
         const from = callerOf(req)
-        if (refused.tooMany(from, String(req.headers['x-github-token'] ?? ''))) return send(429, { error: 'Too many tries. Wait a minute, then try again.' })
         const gh = req.headers['x-github-token']
-        if (typeof gh !== 'string' || !(await opts.verifyOwner(gh).catch(() => false))) { refused.add(from); return send(401, { error: 'Sign in to GitHub as this computer\'s owner first.' }) }
+        // What isn't even shaped like a sign-in is no question for GitHub, and takes no one's turn.
+        if (typeof gh !== 'string' || !/^[\x21-\x7e]{20,1000}$/.test(gh)) return send(401, { error: 'Sign in to GitHub as this computer\'s owner first.' })
+        if (refused.tooMany(from, gh)) return send(429, { error: 'Too many tries. Wait a minute, then try again.' })
+        if (!(await opts.verifyOwner(gh).catch(() => false))) { refused.add(from); return send(401, { error: 'Sign in to GitHub as this computer\'s owner first.' }) }
         refused.right(gh)
         if (typeof offered !== 'string' || offered.length < 32) return send(400, { error: 'secret too short' })
         store.claim(offered)

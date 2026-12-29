@@ -62,8 +62,8 @@ extension AppModel {
 
     /// Before anything goes to the AI: where the chosen model is reached has to be known, or the message would go to
     /// another service. Only a new phone (or a new version of Rocket) has to ask first.
-    func knowModel() async throws {
-        guard let id = settings.builderModel, let f = FlyModels.split(id), flyRoutes[f.connection] == nil else { return }
+    func knowModel(_ slug: String?, chat: String? = nil) async throws {
+        guard let id = modelId(slug, chat: chat), let f = FlyModels.split(id), flyRoutes[f.connection] == nil else { return }
         await loadFly()
         guard flyRoutes[f.connection] == nil else { return }
         throw FriendlyError("Rocket couldn't reach the AI service of \(ModelName.pretty(id)) just now.", action: "OK", detail: flyProblem ?? flyModelProblems[f.connection] ?? "")

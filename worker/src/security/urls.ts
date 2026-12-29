@@ -1,5 +1,6 @@
 import net from 'node:net'
 import dns from 'node:dns/promises'
+import { Agent, buildConnector, fetch as fetchWith } from 'undici'
 
 /** Rule 11 / 66 / 67: https only, never private, loopback or link-local addresses. */
 export function checkPublicHttps(raw: string): string | null {
@@ -36,23 +37,39 @@ export function isPrivateHost(hostRaw: string): boolean {
 const ours = new Set<string>()
 export function trustHost(address: string) { ours.add(new URL(address).hostname.toLowerCase()) }
 
+const PRIVATE = 'private or internal addresses are not allowed'
 type Resolver = (host: string) => Promise<string[]>
 const resolveHost: Resolver = async (host) => (await dns.lookup(host, { all: true })).map((a) => a.address)
 
-/** checkPublicHttps, plus where the name really leads: a public-looking name can point at this computer itself. */
-export async function checkPublicAddress(raw: string, resolve: Resolver = resolveHost): Promise<string | null> {
-  const bad = checkPublicHttps(raw)
-  if (bad) return bad
-  const host = new URL(raw).hostname.toLowerCase()
-  if (ours.has(host) || net.isIP(host.replace(/^\[|\]$/g, ''))) return null
-  // A name nobody knows, or no name service: the request itself says so.
-  const at = await resolve(host).catch(() => [] as string[])
-  return at.some(isPrivateHost) ? 'private or internal addresses are not allowed' : null
+/**
+ * fetch, for addresses that came from outside (a link, a connected service): never one that leads inside. A public-looking
+ * name can point at this computer itself, and can point somewhere else a moment later. So the name is looked up once, by
+ * the connection itself, and that connection goes to an address that was checked, or nowhere. The same for every redirect.
+ */
+export function publicFetchBy(resolve: Resolver, o: { inside?: (host: string) => boolean; tls?: object } = {}): typeof fetch {
+  const inside = o.inside ?? isPrivateHost
+  const connect = buildConnector({
+    ...o.tls,
+    lookup: (host, opts, done) => {
+      resolve(host).then((all) => {
+        if (all.some(inside)) return done(new Error(PRIVATE), '')
+        const family = (opts as { family?: number | string }).family
+        const at = all.map((address) => ({ address, family: net.isIPv6(address) ? 6 : 4 })).filter((x) => !(Number(family) > 0) || x.family === Number(family))
+        if (!at.length) return done(Object.assign(new Error(`no address for ${host}`), { code: 'ENOTFOUND' }), '')
+        if ((opts as { all?: boolean }).all) (done as (e: Error | null, a: typeof at) => void)(null, at)
+        else done(null, at[0].address, at[0].family)
+      }, (e) => done(e, ''))
+    },
+  })
+  const agent = new Agent({ connect: (to, done) => (inside(to.hostname) ? done(new Error(PRIVATE), null) : connect(to, done)) })
+  return (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    const bad = checkPublicHttps(url)
+    if (bad) throw new Error(bad)
+    if (ours.has(new URL(url).hostname.toLowerCase())) return globalThis.fetch(input, init)
+    try { return await fetchWith(url, { ...init, dispatcher: agent } as Parameters<typeof fetchWith>[1]) as unknown as Response }
+    // "fetch failed" says nothing; the reason is what was in the way.
+    catch (e) { throw (e as { cause?: Error }).cause?.message === PRIVATE ? new Error(PRIVATE) : e }
+  }) as typeof fetch
 }
-
-/** fetch, for addresses that came from outside (a link, a connected service): never one that leads inside. */
-export const publicFetch: typeof fetch = async (input, init) => {
-  const bad = await checkPublicAddress(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url)
-  if (bad) throw new Error(bad)
-  return globalThis.fetch(input, init)
-}
+export const publicFetch = publicFetchBy(resolveHost)

@@ -14,12 +14,17 @@ extension AppModel {
     /// (then its web address is right too); when that takes longer, the name follows by itself.
     func startApp(from request: String, files: [String] = []) async -> Project? {
         let text = files.isEmpty ? request : request + "\n(Attached: \(files.joined(separator: ", ")))"
-        if demo { return await createProject(name: Naming.standIn(for: request), mode: .quick, nameSource: .draft, firstMessage: request) }
+        if demo {
+            let p = await createProject(name: Naming.standIn(for: request), mode: .quick, nameSource: .draft, firstMessage: request)
+            if let p { giveNewAppModel(to: p.slug) }
+            return p
+        }
         let asking = buildComputer.isReady ? Task { await self.askForNames([["role": "user", "content": SecretScrubber.scrub(text)]], slug: nil) } : nil
         var named: Named?
         if let asking { named = await Self.value(of: asking, within: 5) }
         let name = named?.app ?? Naming.standIn(for: request)
         guard let p = await createProject(name: name, mode: .quick, nameSource: named?.app != nil && named?.idea == true ? .ai : .draft, firstMessage: nil) else { return nil }
+        giveNewAppModel(to: p.slug)
         // The app was made with its name already, so this only names the chat.
         if let named { use(named, slug: p.slug, chat: p.slug, asked: 1) }
         else if let asking {
@@ -46,11 +51,11 @@ extension AppModel {
     // MARK: Asking the AI
 
     /// Nil when the AI can't be asked or didn't come up with anything: names never show an error.
-    private func askForNames(_ messages: [[String: String]], slug: String?) async -> Named? {
+    private func askForNames(_ messages: [[String: String]], slug: String?, chat: String? = nil) async -> Named? {
         var body: [String: Any] = ["messages": messages, "spentUsd": spentThisMonth, "timeZone": settings.timeZone,
                                    "taken": projects.visible.filter { $0.slug != slug && !$0.needsName }.map(\.name)]
         if let slug, let p = project(slug), !p.needsName { body["app"] = p.name }
-        addBuilder(slug, to: &body)
+        addBuilder(slug, chat: chat, to: &body)
         guard let r = try? await buildComputer.call("POST", "/names", body) else { return nil }
         let n = Named(app: r["app"] as? String, chat: r["chat"] as? String, idea: r["idea"] as? Bool ?? false, costUsd: r["costUsd"] as? Double ?? 0)
         spent(n.costUsd)
@@ -70,7 +75,7 @@ extension AppModel {
         namingNow.insert(key)
         defer { namingNow.remove(key) }
         let sent = messages.map { ["role": $0.role == .owner ? "user" : "assistant", "content": SecretScrubber.scrub($0.text)] }
-        guard let n = await askForNames(sent, slug: slug) else { return }
+        guard let n = await askForNames(sent, slug: slug, chat: key) else { return }
         use(n, slug: slug, chat: key, asked: asked)
     }
 

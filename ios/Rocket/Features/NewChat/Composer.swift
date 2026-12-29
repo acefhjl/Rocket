@@ -226,13 +226,13 @@ struct Composer: View {
     private var sendEnabled: Bool { canSend && hasWords }
 
     private var modelTitle: String {
-        guard let id = model.settings.builderModel else { return "Pick an AI model" }
+        guard let id = model.modelId(slug) else { return "Pick an AI model" }
         return ModelName.pretty(Thinking.base(id))
     }
 
     /// How hard it thinks, when this model can be told.
     private var effort: String? {
-        guard let id = model.settings.builderModel else { return nil }
+        guard let id = model.modelId(slug) else { return nil }
         let choices = Thinking.choices(for: id, catalog: model.buildComputer.models.map(\.id), listed: model.buildComputer.models.effortTable)
         return (model.thinking(slug)?.label ?? choices.first?.label).map { "Thinks: \($0.lowercased())" }
     }
