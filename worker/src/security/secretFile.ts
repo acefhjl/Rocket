@@ -8,7 +8,7 @@ import type { SecretStore } from '../server.js'
  * file only holds the key's fingerprint: enough to recognise the phone, useless to anyone who reads it.
  */
 export function fileSecret(file: string, given: string | null = null): SecretStore {
-  let kept = given
+  let kept = given === null ? null : hashedSecret(given)
   const write = (s: string) => {
     fs.mkdirSync(path.dirname(file), { recursive: true })
     fs.writeFileSync(`${file}.new`, s, { mode: 0o600 })

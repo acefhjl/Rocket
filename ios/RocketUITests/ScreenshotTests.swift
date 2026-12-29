@@ -95,6 +95,7 @@ final class ScreenshotTests: XCTestCase {
         ("97-newer-version", ["-screen", "workspace-newer"]),
         ("98-plan-running", ["-screen", "roadmap-running"]),
         ("99-settings-newer", ["-screen", "settings-newer"]),
+        ("59-chat-stopped", ["-screen", "workspace-stopped"]),
         ("73-chat-large-text", ["-screen", "workspace", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]),
     ]
 
@@ -215,6 +216,48 @@ final class ScreenshotTests: XCTestCase {
         XCTAssertTrue(newest.isHittable, "The steps opened out of sight: \(newest.frame)")
         XCTAssertLessThan(newest.frame.maxY, app.descendants(matching: .any)["chatField"].firstMatch.frame.minY)
         XCTAssertTrue(every.isHittable, "The way to close them went out of sight: \(every.frame)")
+    }
+
+    /// Every chat has its own AI model: picking one in a chat leaves the other chats, and what new apps start with, alone.
+    func testAModelPickedInOneChatStaysThere() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo", "-appearance", "dark", "-screen", "workspace-continued"]
+        app.launch()
+        let add = app.buttons["Add photos or files, pick the AI model"].firstMatch, pill = app.buttons["modelPill"].firstMatch
+        let scope = app.descendants(matching: .any)["modelScope"].firstMatch
+        let row = { (name: String) in app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch }
+        let open = {
+            add.tap()
+            XCTAssertTrue(pill.waitForExistence(timeout: 5))
+            pill.tap()
+            XCTAssertTrue(scope.waitForExistence(timeout: 5))
+            sleep(1)
+        }
+        let close = { app.buttons["Close"].firstMatch.tap(); XCTAssertTrue(scope.waitForNonExistence(timeout: 5)); sleep(1) }
+        XCTAssertTrue(add.waitForExistence(timeout: 20))
+        open()
+        XCTAssertEqual(scope.label, "Only for this chat. Your other chats keep theirs.")
+        XCTAssertTrue(row("Claude Sonnet 5").isSelected)
+        let name = "Claude Haiku 5.5"
+        row(name).tap()
+        XCTAssertTrue(row(name).isSelected)
+        XCTAssertFalse(row("Claude Sonnet 5").isSelected)
+        close()
+        // The chat before it still has its own.
+        app.buttons.matching(NSPredicate(format: "label CONTAINS 'Continued from'")).firstMatch.tap()
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS 'Continued from'")).firstMatch.waitForNonExistence(timeout: 5))
+        open()
+        XCTAssertTrue(row("Claude Sonnet 5").isSelected, "The pick went to another chat")
+        XCTAssertFalse(row(name).isSelected)
+        close()
+        // And so does an app about to be made.
+        app.buttons["Your apps"].firstMatch.tap()
+        app.buttons["New app"].firstMatch.tap()
+        XCTAssertTrue(add.waitForExistence(timeout: 5))
+        sleep(1)
+        open()
+        XCTAssertTrue(row("Claude Sonnet 5").isSelected, "The pick went to new apps")
+        app.terminate()
     }
 
     /// Coming into the chat with the steps open: it starts at the newest one, not above the list.

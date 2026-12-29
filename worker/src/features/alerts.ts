@@ -31,7 +31,7 @@ export const askAlert = (app: string, slug: string, requestId: string, action: s
   slug, tag: requestId, title: `${app} needs you`,
   body: deletesData ? `Rocket wants to ${action}. Deleting data can only be approved inside Rocket.` : `Rocket wants to ${action}. Open it to say yes or no.` })
 
-interface Phone { id: string; code: string; at: string; sub?: Subscription; /** What Apple said last time, when it wasn't yes. */ problem?: string }
+interface Phone { id: string; code: string; at: string; sub?: Subscription; /** Fingerprint of what only this phone's page was given when it was set up. */ mine?: string; /** What Apple said last time, when it wasn't yes. */ problem?: string }
 interface Stored { key?: { public: string; private: JsonWebKey }; phones: Phone[] }
 
 const b64 = (b: Buffer | ArrayBuffer) => Buffer.from(b as ArrayBuffer).toString('base64url')
@@ -131,15 +131,24 @@ export class Alerts {
   }
   knows(code: unknown) { return !!this.phone(code) }
 
-  subscribe(code: unknown, raw: unknown): boolean {
+  /**
+   * The link opens the page for as long as it's on the Home Screen, so the link alone can't be enough to send the alerts
+   * to another phone: once one is set up, only that phone changes it. It shows the word it was given (`mine`), or that it
+   * still has the same subscription (set up before there was a word). Returns the word; undefined: refused.
+   */
+  subscribe(code: unknown, raw: unknown, mine?: unknown): string | undefined {
     const p = this.phone(code), sub = cleanSubscription(raw)
-    if (!p || !sub) return false
+    if (!p || !sub) return undefined
+    const known = typeof mine === 'string' && CODE.test(mine) && p.mine === hash(mine)
+    if (p.sub && !known && (p.mine || p.sub.endpoint !== sub.endpoint)) return undefined
+    const word = known ? mine as string : b64(randomBytes(16))
+    p.mine = hash(word)
     // One phone set up twice gets one alert.
     this.s.phones = this.s.phones.filter((x) => x === p || !x.sub)
     p.sub = sub
     delete p.problem
     this.save()
-    return true
+    return word
   }
 
   off() { this.s.phones = []; this.save() }
@@ -176,9 +185,10 @@ export class Alerts {
     const json = (o: object, status = 200) => ({ status, type: 'application/json', body: JSON.stringify(o) })
     if (method === 'POST' && url.pathname === '/__rocket/alerts/subscribe') {
       const b = await body().catch(() => undefined)
-      if (!this.subscribe(b?.code, b?.subscription)) return json({ error: 'This link has ended. Open Rocket, go to Settings, Notifications, and start again.' }, 403)
+      const mine = this.subscribe(b?.code, b?.subscription, b?.mine)
+      if (!mine) return json({ error: 'This link has ended. Open Rocket, go to Settings, Notifications, and start again.' }, 403)
       const ok = b?.quiet === true || await this.send({ title: 'Alerts are on', body: 'Rocket tells you here when the AI is done, needs you, or couldn’t finish.', tag: 'hello' })
-      return json({ ok })
+      return json({ ok, mine })
     }
     if (method !== 'GET' && method !== 'HEAD') return json({ error: 'not allowed' }, 405)
     switch (url.pathname) {
@@ -230,9 +240,10 @@ async function turnOn(quiet) {
   const reg = await navigator.serviceWorker.register('/__rocket/alerts/worker.js', { scope: '/__rocket/alerts' })
   await navigator.serviceWorker.ready
   const sub = (await reg.pushManager.getSubscription()) || (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: bytes(key) }))
-  const r = await fetch('/__rocket/alerts/subscribe', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code, quiet, subscription: sub.toJSON() }) })
+  const r = await fetch('/__rocket/alerts/subscribe', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code, quiet, mine: localStorage.getItem('mine') || undefined, subscription: sub.toJSON() }) })
   const said = await r.json().catch(() => ({}))
   if (!r.ok) throw new Error(said.error || 'Rocket’s computer didn’t answer. Try again.')
+  if (said.mine) localStorage.setItem('mine', said.mine)
 }
 const on = () => show('<h1>Alerts are on</h1><p>Rocket tells you when the AI is done, needs you, or couldn’t finish, also with the phone locked and Rocket closed. Keep this on your Home Screen; you never have to open it again.</p><a class="go" href="rocket://settings/notifications">Back to Rocket</a>')
 function ask(problem) {

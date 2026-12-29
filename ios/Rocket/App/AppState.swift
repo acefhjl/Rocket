@@ -24,6 +24,7 @@ extension AppModel {
         if limitPaused[slug] != nil { return AppState(word: "Paused", pulse: .need) }
         // The last reply left work open, or waits for an answer: then nothing is "up to date".
         if let last = visibleThread(slug).last, last.role == .assistant, let ending = last.ending.flatMap(RunEnding.init) {
+            if failedReplies.contains(last.id), RunEnd.stopped(last.text) { return AppState(word: "Stopped", quiet: true) }
             if ending == .needsOwner { return AppState(word: "Needs you", pulse: .need) }
             if ending == .unfinished { return AppState(word: "Not finished", pulse: .need) }
         }

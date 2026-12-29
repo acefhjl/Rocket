@@ -25,7 +25,7 @@ extension AppModel {
     func tell(slug: String, job: String, _ end: RunEnd) {
         guard !demo, notified.insert("end-\(job)").inserted else { return }
         // Stop is the owner's own doing.
-        guard away, !(end.failed && end.text == "Stopped.") else { Task { await self.told(job) }; return }
+        guard away, !(end.failed && RunEnd.stopped(end.text)) else { Task { await self.told(job) }; return }
         let plan = AlertPlan.ended(project: projectName(slug), slug: slug, job: job, end)
         Task { if await Notifier.shared.post(plan, picture: plan.kind == .done ? PreviewShots.latest(slug) : nil) { await self.told(job) } }
     }

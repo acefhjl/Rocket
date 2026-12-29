@@ -24,6 +24,8 @@ const direct = sprite ? routeThroughGateway(sprite) : fetch
 const home = process.env.ROCKET_HOME ?? (sprite ? path.join(sprite.appDir, 'home') : '/home/user/rocket')
 const secretFile = path.join(path.dirname(home), '.rocket-secret')
 const secrets = fileSecret(secretFile, process.env.ROCKET_WORKER_SECRET ?? null)
+// Nothing this program starts needs it.
+delete process.env.ROCKET_WORKER_SECRET
 const port = Number(process.env.PORT ?? 8080)
 // Previews on the Sprite run right here, reached through this computer's own address (see spritePreview.ts).
 const spritePreviews = sprite ? new SpritePreviewHost({ projectDir: (slug) => path.join(home, 'projects', slug), logDir: path.join(path.dirname(home), 'previews'), publicUrl: sprite.url }) : undefined

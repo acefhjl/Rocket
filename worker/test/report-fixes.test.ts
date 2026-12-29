@@ -2,10 +2,11 @@ import { describe, it, expect } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import https from 'node:https'
 import { execFileSync } from 'node:child_process'
 import { startApp, scripted, env, money } from './helpers.js'
 import { scrub, scrubAll } from '../src/security/scrub.js'
-import { checkPublicAddress, isPrivateHost, trustHost } from '../src/security/urls.js'
+import { isPrivateHost, publicFetchBy, trustHost } from '../src/security/urls.js'
 import { fileSecret } from '../src/security/secretFile.js'
 import { secretMatches } from '../src/auth.js'
 import { createServer } from '../src/server.js'
@@ -24,6 +25,21 @@ describe('taking keys out leaves code alone', () => {
     "const token = localStorage.getItem('auth_token')", 'apiKey: import.meta.env.VITE_API_KEY,', 'const secret = crypto.randomUUID()',
     'password: passwordController.text', "token: 'auth_token_key'", 'token: ${{ secrets.GITHUB_TOKEN }}', 'const token = sha256Digest(input)',
     'API_KEY=process.env.API_KEY', 'API_KEY=your-api-key-here', 'TOKEN=$(cat token.txt)', 'task-management-dashboard-app', 'disk-usage-analyzer-tool-for-mac',
+    "const headers = { Authorization: `Bearer ${token}` }",
+    "Authorization: Bearer your-token-goes-here",
+    "DATABASE_URL=postgres://user:password@localhost:5432/app",
+    "DATABASE_URL=postgres://${DB_USER}:${DB_PASS}@db/app",
+    "password: \"Vergeten? Tik hier\"",
+    "password: \"PasswordFieldLabelText\"",
+    "password: \"#password2\"",
+    "token: \"https://example.com/oauth2/token?x=1\"",
+    "password: \"^(?=.*[A-Z])(?=.*[0-9]).{8,}$\"",
+    "STORAGE_KEY=rocket.shortlist.v2",
+    "if (password != other1!) return",
+    "password: \"me@example1.com\"",
+    "secret: \"{{ vault.db1! }}\"",
+    "git clone https://github.com/a/b.git",
+    "let password = user1.password!",
   ])('%s', (l) => expect(scrub(l)).toBe(l))
   it.each([
     ['password: hunter2hunter2hunter2', 'password: [secret removed]'],
@@ -33,6 +49,22 @@ describe('taking keys out leaves code alone', () => {
     ['API_KEY=9f8a7b6c5d4e3f2a1b0c', 'API_KEY=[secret removed]'],
     ['bot 1234567890:AAH4kd93kd0sLs93kdL2kd93kd0sLs93kdX end', 'bot [secret removed] end'],
     ['use sk-proj-a1B2c3D4e5F6g7H8 now', 'use [secret removed] now'],
+    // The second report, 29 Dec: passwords people make up, and keys of other services.
+    ["password = \"MyPassword123!\"", "password = \"[secret removed]\""],
+    ["password: \"CorrectHorseBatteryStaple\"", "password: \"[secret removed]\""],
+    ["password: MyPassword123!", "password: [secret removed]"],
+    ["AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "AWS_SECRET_ACCESS_KEY=[secret removed]"],
+    ["aws_access_key_id = AKIAIOSFODNN7EXAMPLE", "aws_access_key_id = [secret removed]"],
+    ["Authorization: Bearer a8f3k29dk20fk3k2zz91", "Authorization: Bearer [secret removed]"],
+    ["curl -H \"Authorization: Bearer abcdefghijklmnopqrstuvwx\" x", "curl -H \"Authorization: Bearer [secret removed]\" x"],
+    ["DATABASE_URL=postgres://app:Gh7tKq2pLm@db.example.com:5432/app", "DATABASE_URL=postgres://app:[secret removed]@db.example.com:5432/app"],
+    ["{\"password\":\"Aa1!Bb2@Cc3#Dd4$\",\"n\":1}", "{\"password\":\"[secret removed]\",\"n\":1}"],
+    ["{\\\"password\\\": \\\"Aa1!Bb2@Cc3#Dd4$\\\"}", "{\\\"password\\\": \\\"[secret removed]\\\"}"],
+    ["ENCRYPTION_KEY=9f8a7b6c5d4e3f2a1b0c", "ENCRYPTION_KEY=[secret removed]"],
+    // In two pieces, so nobody takes this file for a leak.
+    ["STRIPE_KEY=" + 'sk_li' + 've_51H8abcdEFGHijkl2345', "STRIPE_KEY=[secret removed]"],
+    ["fly auth: " + 'fm2' + '_lJPECAAAAAAAAAexampleAAAA', "fly auth: [secret removed]"],
+    ["slack " + 'xox' + 'b-123456789012-abcdefghijkl', "slack [secret removed]"],
   ])('%s', (l, out) => expect(scrub(l)).toBe(out))
   it('finds a quoted key inside a saved message', () => {
     expect(scrubAll({ text: 'set password = "hunter2hunter2hunter2"', n: 1, more: ['token = getToken(req)', null] }))
@@ -56,11 +88,18 @@ describe('the connection key', () => {
     expect([secretMatches('n'.repeat(44), again.get()!), secretMatches(key, again.get()!)]).toEqual([true, false])
   })
 
+  it('given with the start of the program, it is a fingerprint in there too', () => {
+    const s = fileSecret(path.join(dir(), 's'), 'g'.repeat(44))
+    expect(s.get()).toMatch(/^sha256:/)
+    expect(secretMatches('g'.repeat(44), s.get()!)).toBe(true)
+  })
+
   it('asking to pair again and again stops reaching GitHub, and never keeps the owner out', async () => {
+    const OWNER = 'gho_owner'.padEnd(40, 'o')
     let asked = 0
-    const srv = createServer(fileSecret(path.join(dir(), 's')), { route: async () => ({ status: 200, body: {} }) }, { verifyOwner: async (t) => { asked++; return t === 'owner' } })
+    const srv = createServer(fileSecret(path.join(dir(), 's')), { route: async () => ({ status: 200, body: {} }) }, { verifyOwner: async (t) => { asked++; return t === OWNER } })
     await new Promise<void>((r) => srv.server.listen(0, r))
-    const claim = async (token: string, from: string) => (await fetch(`http://127.0.0.1:${(srv.server.address() as any).port}/claim`, { method: 'POST', headers: { 'x-github-token': token, 'x-rocket-secret': 'a'.repeat(40), 'x-forwarded-for': from } })).status
+    const claim = async (token: string, from: string) => (await fetch(`http://127.0.0.1:${(srv.server.address() as any).port}/claim`, { method: 'POST', headers: { 'x-github-token': token === 'owner' ? OWNER : token.padEnd(40, 'x'), 'x-rocket-secret': 'a'.repeat(40), ...(from ? { 'x-forwarded-for': from } : {}) } })).status
     try {
       expect(await claim('owner', '9.9.9.9')).toBe(200)
       for (let i = 0; i < 20; i++) expect(await claim('bad', '9.9.9.9')).toBe(401)
@@ -68,20 +107,51 @@ describe('the connection key', () => {
       expect(asked).toBe(21)
       expect(await claim('owner', '9.9.9.9')).toBe(200)
       expect(await claim('bad', '8.8.8.8')).toBe(401)
+      // Where nobody says who's calling, one who keeps failing doesn't use up everyone's tries.
+      for (let i = 0; i < 25; i++) expect(await claim('bad', '')).toBe(401)
     } finally { srv.server.close() }
   })
 })
 
 describe('addresses that lead inside', () => {
+  const goes = (...at: string[]) => async () => at
+  const get = (resolve: (host: string) => Promise<string[]>, url = 'https://a.example/x') => publicFetchBy(resolve)(url)
+
   it('are found by where the name goes, not by how it looks', async () => {
-    const goes = (...at: string[]) => async () => at
-    expect(await checkPublicAddress('https://localtest.me/x', goes('::1'))).toMatch(/private/)
-    expect(await checkPublicAddress('https://a.example', goes('93.184.216.34', '10.0.0.4'))).toMatch(/private/)
-    expect(await checkPublicAddress('https://a.example', goes('93.184.216.34'))).toBeNull()
-    expect(await checkPublicAddress('https://a.example', async () => { throw new Error('no name service') })).toBeNull()
-    trustHost('https://gateway.example/v1/')
-    expect(await checkPublicAddress('https://gateway.example/v1/x', goes('fdaa::1'))).toBeNull()
+    await expect(get(goes('::1'))).rejects.toThrow(/private/)
+    await expect(get(goes('93.184.216.34', '10.0.0.4'))).rejects.toThrow(/private/)
+    await expect(get(goes('93.184.216.34'), 'https://[::1]/x')).rejects.toThrow(/private/)
+    await expect(get(goes('93.184.216.34'), 'http://a.example/x')).rejects.toThrow(/https/)
     expect([isPrivateHost('[::ffff:7f00:1]'), isPrivateHost('::ffff:127.0.0.1'), isPrivateHost('localhost.'), isPrivateHost('::ffff:5db8:d822')]).toEqual([true, true, true, false])
+  })
+  it('a name nobody can look up goes nowhere', async () => {
+    await expect(get(async () => { throw new Error('no name service') })).rejects.toThrow()
+    await expect(get(goes())).rejects.toThrow()
+  })
+  it("Rocket's own gateway may be inside", async () => {
+    trustHost('https://gateway.example/v1/')
+    const was = globalThis.fetch
+    globalThis.fetch = (async (u: string) => new Response(`went to ${u}`)) as typeof fetch
+    try { expect(await (await get(goes('fdaa::1'), 'https://gateway.example/v1/x')).text()).toBe('went to https://gateway.example/v1/x') } finally { globalThis.fetch = was }
+  })
+  it('the name is looked up once, by the connection itself, and that address is the one it goes to', async () => {
+    const d = dir()
+    execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '2', '-subj', '/CN=a.example', '-keyout', path.join(d, 'k'), '-out', path.join(d, 'c')], { stdio: 'pipe' })
+    const srv = https.createServer({ key: fs.readFileSync(path.join(d, 'k')), cert: fs.readFileSync(path.join(d, 'c')) }, (q, r) => {
+      if (q.url === '/away') { r.writeHead(302, { location: 'https://moved.example/x', connection: 'close' }); return r.end() }
+      r.end(`hello ${q.headers.host}`)
+    }).listen(0, '127.0.0.1')
+    await new Promise((r) => srv.once('listening', r))
+    const port = (srv.address() as any).port, asked: string[] = []
+    // For this test 127.0.0.1 counts as outside, and 10.x as inside.
+    const f = publicFetchBy(async (h) => { asked.push(h); return h === 'moved.example' ? ['10.0.0.4'] : ['127.0.0.1'] }, { inside: (h) => h.startsWith('10.'), tls: { rejectUnauthorized: false } })
+    try {
+      expect(await (await f(`https://a.example:${port}/x`, { headers: { accept: 'text/plain' } })).text()).toBe(`hello a.example:${port}`)
+      expect(asked).toEqual(['a.example'])
+      // It sends the caller on to a name that leads inside.
+      await expect(f(`https://a.example:${port}/away`)).rejects.toThrow(/private/)
+      expect(asked.at(-1)).toBe('moved.example')
+    } finally { srv.close(); srv.closeAllConnections() }
   })
 })
 
@@ -157,6 +227,21 @@ describe('what is saved', () => {
 })
 
 describe('going back to an earlier version', () => {
+  it('keeps settings in a folder of the app too, and nothing else there', async () => {
+    const root = dir()
+    const g = (...a: string[]) => execFileSync('git', a, { cwd: root, env, stdio: 'pipe' }).toString().trim()
+    g('init', '-q', '-b', 'main')
+    write(path.join(root, 'app/main.py'), 'one'); g('add', '-A'); g('commit', '-qm', 'first')
+    const first = g('rev-parse', 'HEAD')
+    for (const [f, x] of [['.gitignore', '.env\n.env.local\nnode_modules\nout/\n'], ['app/.env', 'KEY=1'], ['app/api/.env.local', 'KEY=2'], ['app/api/new.py', 'n'], ['app/main.py', 'two'], ['web/node_modules/x/.env', 'n'], ['out/.env', 'n'], ['web/a.js', 'a']]) write(path.join(root, f), x)
+    g('add', '-A'); g('commit', '-qm', 'second')
+    await restoreTo(root, first)
+    const has = (f: string) => fs.existsSync(path.join(root, f))
+    expect([fs.readFileSync(path.join(root, 'app/.env'), 'utf8'), fs.readFileSync(path.join(root, 'app/api/.env.local'), 'utf8'), fs.readFileSync(path.join(root, 'app/main.py'), 'utf8')]).toEqual(['KEY=1', 'KEY=2', 'one'])
+    expect(['app/api/new.py', 'web', 'out', '.gitignore'].map(has)).toEqual([false, false, false, false])
+    expect(g('status', '--porcelain')).toBe('')
+    expect(g('ls-files')).toBe('app/main.py')
+  })
   it('keeps the photos and files sent in the chat, and the settings file git leaves alone', async () => {
     const root = dir()
     const g = (...a: string[]) => execFileSync('git', a, { cwd: root, env, stdio: 'pipe' }).toString().trim()

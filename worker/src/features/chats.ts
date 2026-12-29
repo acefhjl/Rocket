@@ -20,6 +20,9 @@ export interface ChatEntry {
   compacted_through?: string | null
   /** Messages taken back by Edit or Regenerate: kept in the log, left out of the chat. */
   hidden?: string[]
+  /** The AI model this chat works with and how hard it thinks (the phone sets both). */
+  model?: string | null
+  thinking?: string | null
   created_at: string
 }
 export interface ChatsFile { chats: ChatEntry[] }

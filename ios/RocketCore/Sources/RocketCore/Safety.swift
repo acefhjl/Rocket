@@ -52,21 +52,63 @@ public enum SecretScrubber {
         #"sbp_[A-Za-z0-9]{20,}"#,                     // Supabase access token
         #"eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}"#, // JWTs
         #"(?<!\d)\d{8,12}:AA[A-Za-z0-9_\-]{30,}"#,    // Telegram bots
+        #"(?<![A-Za-z0-9])[rs]k_(?:live|test)_[A-Za-z0-9]{10,}"#, // Stripe
+        #"(?<![A-Za-z0-9])whsec_[A-Za-z0-9+/=]{20,}"#,
+        #"(?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])"#, // Amazon
+        #"(?<![A-Za-z0-9])xox[abeoprs]-[A-Za-z0-9\-]{16,}"#, // Slack
+        #"(?<![A-Za-z0-9])npm_[A-Za-z0-9]{36}"#,
+        #"(?<![A-Za-z0-9])glpat-[A-Za-z0-9_\-]{20,}"#,  // GitLab
+        #"(?<![A-Za-z0-9])hf_[A-Za-z0-9]{30,}"#,       // Hugging Face
+        #"(?<![A-Za-z0-9])SG\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,}"#, // SendGrid
+        #"(?<![A-Za-z0-9])fm[12][ar]?_[A-Za-z0-9+/=_\-]{20,}"#, // Fly.io
         #"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"#,
     ].compactMap { try? NSRegularExpression(pattern: $0) }
 
-    /// `password: …`, `API_KEY=…`, `"token": "…"`: the name with what's between, a quote when there is one, and the value.
-    private static let named = try? NSRegularExpression(pattern: #"((?:api[_-]?key|secret|password|token)["']?\s*[:=]\s*)(["'`]?)([A-Za-z0-9_.+/=\-]{12,})"#, options: .caseInsensitive)
+    /// Group 1: the name with what's between. Group 2: a quote when there is one. Group 3: the value.
+    private static func rule(_ p: String, _ o: NSRegularExpression.Options = .caseInsensitive) -> NSRegularExpression? { try? NSRegularExpression(pattern: p, options: o) }
+    /// `password: …`, `API_KEY=…`, `"token": "…"`
+    private static let named = rule(#"((?:api[_-]?key|secret|password|token)["']?\s*[:=]\s*)(["'`]?)([A-Za-z0-9_.+/=\-]{12,})"#)
     /// A line of an env file or a shell: DB_PASSWORD=correct-horse-battery. No spaces, so it isn't code.
-    private static let env = try? NSRegularExpression(pattern: #"\b((?:[A-Z][A-Z0-9_]*_)?(?:API_?KEY|SECRET|PASSWORD|TOKEN)(?:_[A-Z0-9_]+)?=)(["']?)([A-Za-z0-9_.+/=@!%^*\-]{12,})(?![(\[{$])"#)
+    private static let env = rule(#"\b((?:[A-Z][A-Z0-9_]*_)?(?:API_?KEY|SECRET|PASSWORD|TOKEN)(?:_[A-Z0-9_]+)?=)(["']?)([A-Za-z0-9_.+/=@!%^*\-]{12,})(?![(\[{$])"#, [])
+    /// Any other KEY=: STORAGE_KEY=list.v2 is a name, so only what reads like a key goes.
+    private static let envKey = rule(#"\b([A-Z][A-Z0-9_]*_KEY(?:_[A-Z0-9_]+)?=)(["']?)([A-Za-z0-9_.+/=\-]{12,})"#, [])
+    /// Amazon's secret keys hold slashes, so they look like a path. They are always 40 characters.
+    private static let aws = rule(#"(secret_?access_?key\\?["']?\s*[:=]\s*)(\\?["'`]?)([A-Za-z0-9/+]{40})(?![A-Za-z0-9/+=])"#)
+    /// `Authorization: Bearer …`, in a header, a command or code.
+    private static let bearer = rule(#"(authorization\\?["'`]?\s*[:=,]\s*)(\\?["'`]?(?:bearer|basic|token|apikey)\s+)([A-Za-z0-9_.~+/=\-]{12,})"#)
+    /// postgres://user:password@host
+    private static let login = rule(#"(\b[a-z][a-z0-9+.\-]*://)([^\s:/@"'`<>]*:)([^\s@/"'`]{3,})(?=@)"#)
+    /// A password in quotes, with signs in it: "MyPassword123!".
+    private static let quoted = rule(#"((?:api[_-]?key|secret|password|passwd|passphrase|token)\\?["']?\s*[:=]\s*)(\\?["'`])([^\s"'`\\]{8,200})(?=\\?["'`])"#)
+    /// The same without quotes, at the end of a line (YAML, a note): password: MyPassword123!
+    private static let line = rule(#"((?:password|passwd|passphrase)\s*[:=]\s*)()([^\s"'`\\.;,]{8,200})(?=[ \t]*(?:\r?\n|$))"#)
 
     public static func scrub(_ text: String) -> String {
         var out = text
         for re in keys {
             out = re.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: "[secret removed]")
         }
+        out = replace(aws, in: out) { _, _, _ in true }
+        out = replace(login, in: out) { value, _, _ in !has(#"(?i)^(?:pass(?:word|wd)?|pw|postgres|mysql|root|admin|user|secret|token|test|example|change-?me|x+|\*+|\.+)$|[$<>{}]"#, value) }
+        out = replace(bearer, in: out) { value, _, _ in !isPlaceholder(value) && (readsLikeKey(value, quoted: true, next: "") || has("[A-Za-z0-9]{20}", value)) }
         out = replace(env, in: out) { value, _, _ in !isPlaceholder(value) && !isCode(value) }
-        return replace(named, in: out, when: readsLikeKey)
+        out = replace(envKey, in: out, when: readsLikeKey)
+        out = replace(named, in: out, when: readsLikeKey)
+        for re in [quoted, line] { out = replace(re, in: out) { value, _, _ in readsLikePassword(value) } }
+        return replace(phrase, in: out) { value, _, _ in
+            has(#"^(?:[A-Z][a-z]+){4,}\d*$"#, value) && !has("Pass|Token|Secret|Login|Sign|Error|Invalid|Required|Field|Input|Label|Placeholder|Button|Screen|View|Page|Title|Text", value)
+        }
+    }
+
+    /// Only after a password's name: four words or more run together, the way passphrases are, and none of them a word
+    /// from a screen or a message.
+    private static let phrase = rule(#"(pass(?:word|wd|phrase)\\?["']?\s*[:=]\s*)(\\?["'`]?)([A-Za-z]{12,200}\d*)(?=\\?["'`]|[ \t]*(?:\r?\n|$))"#)
+
+    /// A password people make up: letters, digits and a sign. Not a pattern or a template (brackets), an address, a mail
+    /// address, or a selector (#password2).
+    private static func readsLikePassword(_ v: String) -> Bool {
+        has(#"[!@#$%^&*?~]"#, v) && has("[A-Za-z]", v) && has(#"\d"#, v)
+            && !has(#"[()\[\]{}<>|]|://"#, v) && !has(#"^[#.@&$%:][\w\-]+$"#, v) && !has(#"^[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+$"#, v)
     }
 
     /// Takes the value out of every match that `when` says is a key: (value, in quotes, what comes right after it).

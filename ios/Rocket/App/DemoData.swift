@@ -244,6 +244,15 @@ extension AppModel {
             limitPaused["club-scores"] = PausedRun(path: "/specs/build-all", extra: [:])
             liveStopped["club-scores"] = "demo-job"
         }
+        if LaunchOptions.screen == "workspace-stopped" {
+            threads["club-scores"]! += [
+                ChatMessage(threadId: "club-scores", parentId: nil, role: .owner, provenance: .owner, text: "Go through the whole app and write down what’s wrong."),
+                ChatMessage(id: "demo-stopped", threadId: "club-scores", parentId: nil, role: .assistant, provenance: .agent, text: "Stopped.",
+                            steps: Array(DemoData.steps.prefix(3)), workedMs: 95_000, title: "Check the whole app", ending: "unfinished",
+                            parts: [RunPart("Look through the app", .done), RunPart("Write the report")]),
+            ]
+            failedReplies.insert("demo-stopped")
+        }
         if LaunchOptions.screen == "workspace-continued" {
             chatLists["club-scores"] = [
                 ChatThread(id: "club-scores", projectSlug: "club-scores", title: "First chat", continuedIn: "c2"),

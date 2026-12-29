@@ -14,7 +14,7 @@ import { withOwnerLanguage, cleanLanguage } from './ai/language.js'
 import { checkPublicHttps, publicFetch } from './security/urls.js'
 import { WEB_TOOLS, WebAllowList, searchUrl, parseSearch, searchAnswer, pageAnswer, pageText, parseFetched, type FetchedPage } from './features/web.js'
 import { PROGRESS_TOOL, SEND_FILE_TOOL } from './ai/tools.js'
-import { isQuiet, progressLine, progressNudge, readProgress, stillGoing, type NowStep, type Progress } from './features/progress.js'
+import { atTheEnd, isQuiet, movedOn, whileWorking, progressLine, progressNudge, readProgress, stillGoing, type NowStep, type Progress } from './features/progress.js'
 import { FileTools, toolsFor, MILESTONE_TOOLS, type ToolSpec } from './ai/tools.js'
 import { actionHash, checkApproval, type ApprovalRequest } from './auth.js'
 import type { Handlers } from './server.js'
@@ -272,7 +272,7 @@ const workedOf = (job: RunningJob, at: number) => ({
   ...(job.startedAt ? { workedMs: Math.max(0, at - job.startedAt) } : {}),
   ...(job.ending ? { ending: job.ending } : {}),
   ...(job.left ? { left: job.left } : {}),
-  ...(job.progress?.parts.length ? { parts: job.progress.parts } : {}),
+  ...(job.progress?.parts.length ? { parts: atTheEnd(job.progress.parts, job.ending === 'finished') } : {}),
 })
 
 /** Runs the owner is waiting for: the only ones that send an alert (not page watching, skill drafts or the quiet helpers). */
@@ -531,10 +531,11 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
     // Files for the owner go right under the reply, with a Download button (19 Dec: an IPA went into the preview,
     // a GitHub artifact link and a path on this computer before it reached the owner).
     if (job) handlers.set(PROGRESS_TOOL.name, async (input) => {
-      job.progress = readProgress(input, job.progress, now())
+      const before = job.progress
+      job.progress = readProgress(input, before, now())
       job.quiet = 0
-      emit?.({ type: 'progress', event: { type: 'progress', now: job.progress.now, parts: job.progress.parts } })
-      return progressLine(job.progress)
+      emit?.({ type: 'progress', event: { type: 'progress', now: job.progress.now, parts: whileWorking(job.progress.parts) } })
+      return progressLine(job.progress, before)
     })
     if (job) handlers.set('send_file', async (input) => {
       const src = localSource(slug, String(input.path ?? ''))
@@ -953,6 +954,15 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
       if (isQuiet(e)) return
       if (e.type === 'tool.start') {
         if (e.name === 'wait') e = { ...e, about: `Waiting for ${commands.going(id).map((g) => `“${g.about}”`).join(' and ') || 'nothing'}`.slice(0, 200) }
+        // It went on to the next part of the work: the owner's list moves before the step does.
+        const { part, ...step } = e
+        const moved = movedOn(job.progress, part, now())
+        if (moved) {
+          job.progress = moved
+          job.quiet = 0
+          emit({ type: 'progress', event: { type: 'progress', now: moved.now, parts: moved.parts } })
+        }
+        e = step
         job.now = { name: e.name, ...(e.about ? { about: e.about } : {}), ...(e.target ? { target: e.target } : {}), at: now() }
       } else if (e.type === 'tool') {
         if (e.name === 'wait' && job.now?.about) e = { ...e, about: job.now.about }
@@ -1364,7 +1374,7 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
       ...(d.localCommands ? { wait: (minutes?: number) => commands.wait(c.job.id, { minutes, signal, waiting: () => !!c.job.inbox?.length }) } : {}),
       news: () => {
         const steps = c.job.quiet ?? 0
-        const nudge = steps && steps !== nudged && !b.planOnly ? progressNudge(c.job.progress, steps) : undefined
+        const nudge = steps && steps !== nudged && !b.planOnly ? progressNudge(c.job.progress, steps, nudged < steps ? nudged : 0) : undefined
         nudged = steps
         return [...commands.news(c.job.id).map((t) => `Rocket: a command you started ended.\n${asData('background-command', t)}`), ...(nudge ? [nudge] : [])]
       },
@@ -2378,6 +2388,7 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
       if (method === 'GET' && m) {
         // One this computer has slept or been updated since is on its disk.
         const j = jobs.get(m[1]) ?? kept.read(m[1])
+        if (j?.progress && j.status === 'running') return { status: 200, body: { ...j, progress: { ...j.progress, parts: whileWorking(j.progress.parts) } } }
         return j ? { status: 200, body: j } : { status: 404, body: { error: 'no such job' } }
       }
       // The phone showed the owner how a run ended, or a question it has: no alert needed for that.

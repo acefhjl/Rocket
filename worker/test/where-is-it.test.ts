@@ -9,7 +9,7 @@ import { recordStep } from '../src/app.js'
 import { keepNewest, runTurn, type HarnessEvent, type HMessage } from '../src/ai/harness.js'
 import { Budget } from '../src/ai/spending.js'
 import { WORKING_ROOM } from '../src/ai/compaction.js'
-import { progressNudge, readProgress } from '../src/features/progress.js'
+import { atTheEnd, movedOn, progressLine, progressNudge, readProgress, whileWorking } from '../src/features/progress.js'
 
 /**
  * 27 Dec: "Should be able to tell where the … it's at, slow …, half the shit is blacked out, shit isn't showing, then
@@ -110,12 +110,77 @@ describe('where the work is', () => {
   it('an AI that works on without saying so is reminded, and stops being reminded once it does', () => {
     const p = readProgress({ now: 'Building', parts: [{ title: 'One', state: 'doing' }] }, undefined, 1)
     expect([1, 2, 3, 4, 5].map((n) => !!progressNudge(undefined, n))).toEqual([false, false, false, true, false])
-    expect([1, 4, 14, 15, 16].map((n) => !!progressNudge(p, n))).toEqual([false, false, false, true, false])
+    expect([1, 5, 6, 7, 14, 15, 25, 26, 50].map((n) => !!progressNudge(p, n))).toEqual([false, false, true, false, true, false, true, false, true])
+    expect(progressNudge(p, 6)).toMatch(/part 1 of 1, "One"/)
+    // Several steps at once don't jump over the reminder.
+    expect(!!progressNudge(p, 9, 4)).toBe(true)
+    expect(!!progressNudge(p, 9, 6)).toBe(false)
     const all = readProgress({ now: 'Testing', parts: [{ title: 'One', state: 'done' }] }, p, 2)
     expect(progressNudge(all, 6)).toMatch(/as they really are/)
     // Only the line changed: the parts stay.
     expect(readProgress({ now: 'Testing', parts: [] }, p, 3).parts).toEqual(p.parts)
     expect(() => readProgress({ parts: [] }, p, 3)).toThrow(/now is empty/)
+  })
+
+  /** 29 Dec: "1 of 4 done" for seven minutes, "4 of 4 done" a minute before the reply was there. */
+  it('each part is ticked off when the first step of the next one starts, and the last one only with the reply', async () => {
+    const parts = ['Reading what changed', 'Testing the earlier findings', 'Checking the new code', 'Writing the report'].map((title, i) => ({ title, state: i ? 'open' : 'doing' }))
+    const step = (part: number, about: string) => ({ name: 'bash', input: { about, part, command: 'true' } })
+    let id = ''
+    const seen: any[] = []
+    const look = async () => seen.push((await t!.call('GET', `/jobs/${id}`)).body.progress.parts.map((p: any) => p.state).join(' '))
+    t = await startApp({ localCommands: true, model: () => scripted([
+      () => ({ calls: [{ name: 'show_progress', input: { now: 'Reading the update', parts } }, step(1, 'Reading the update')] }),
+      () => ({ calls: [step(2, 'Testing the first finding'), step(2, 'Testing the second')] }),
+      () => ({ calls: [step(3, 'Checking the alerts')] }),
+      // A look back at something finished takes no tick away.
+      () => ({ calls: [step(1, 'Reading one more file')] }),
+      () => ({ calls: [step(4, 'Writing it down')] }),
+      () => ({ calls: [{ name: 'show_progress', input: { now: 'Cleaning up', parts: parts.map((p) => ({ ...p, state: 'done' })) } }] }),
+      () => ({ text: 'The report is ready.' }),
+    ]) })
+    id = (await build()).body.jobId
+    const done = await t.waitFor(id)
+    const states = inner('progress').map((e) => [e.now, e.parts.map((p: any) => p.state).join(' ')])
+    expect(states).toEqual([
+      ['Reading the update', 'doing open open open'],
+      ['Testing the earlier findings', 'done doing open open'],
+      ['Checking the new code', 'done done doing open'],
+      ['Writing the report', 'done done done doing'],
+      ['Cleaning up', 'done done done doing'],
+    ])
+    expect(done.parts.map((p: any) => p.state)).toEqual(['done', 'done', 'done', 'done'])
+    // The number stays between the AI and Rocket.
+    expect(JSON.stringify([inner('tool.start'), done.steps])).not.toMatch(/"part"/)
+    await look()
+    expect(seen).toEqual(['done done done done'])
+  })
+
+  it('a part without a list, a wrong number and a skipped part change nothing they should not', () => {
+    const p = readProgress({ now: 'Building', parts: [{ title: 'One', state: 'doing' }, { title: 'Two', state: 'open' }, { title: 'Three', state: 'open' }] }, undefined, 1)
+    expect(movedOn(undefined, 1, 2)).toBeUndefined()
+    for (const n of [0, 1, 4, -1, 1.5, 'x', undefined]) expect(movedOn(p, n, 2)).toBeUndefined()
+    // Two was never started, so it isn't ticked off.
+    const three = movedOn(p, 3, 2)!
+    expect(three.parts.map((x) => x.state)).toEqual(['done', 'open', 'doing'])
+    // Going back to it leaves the third open.
+    expect(movedOn(three, 2, 3)!.parts.map((x) => x.state)).toEqual(['done', 'doing', 'doing'])
+  })
+
+  it('the last part is done when everything asked for is, never before', () => {
+    const all = [{ title: 'One', state: 'done' as const }, { title: 'Two', state: 'done' as const }]
+    expect(whileWorking(all).map((x) => x.state)).toEqual(['done', 'doing'])
+    const on = [{ title: 'One', state: 'done' as const }, { title: 'Two', state: 'doing' as const }]
+    expect(whileWorking(on)).toEqual(on)
+    expect(atTheEnd(on, true).map((x) => x.state)).toEqual(['done', 'done'])
+    expect(atTheEnd(on, false)).toEqual(on)
+  })
+
+  it('an AI that ticks off several at once hears that nobody saw it', () => {
+    const at = (states: string[], now = 'Working') => readProgress({ now, parts: states.map((state, i) => ({ title: `Part ${i + 1}`, state })) }, undefined, 1)
+    expect(progressLine(at(['done', 'done', 'done', 'doing']), at(['done', 'doing', 'open', 'open']))).toMatch(/3 of 4 parts done, on part 4.*ticked off 2 parts at once/)
+    expect(progressLine(at(['done', 'doing'], 'Writing tests'), at(['done', 'doing'], 'Testing'))).toMatch(/Are you on another part by now/)
+    expect(progressLine(at(['done', 'done', 'doing']), at(['done', 'doing', 'open']))).toBe('The owner sees: "Working", 2 of 3 parts done, on part 3, "Part 3".')
   })
 
   it('the reminder reaches it once, with its fourth step', async () => {

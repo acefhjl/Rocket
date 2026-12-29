@@ -7,9 +7,9 @@ import RocketCore
 /// - Tap a model in All models: it becomes the pick and takes the old pick's place.
 /// - Hold a model in All models to carry it back and choose the place it gets.
 struct ModelSheet: View {
-    /// The app this is for, so its thinking level is remembered with it.
+    /// The app whose chat this is for: a pick is only for the chat on screen. Nil: for the app about to be made.
     var slug: String?
-    /// A page in Settings (with the AI services under it) instead of a sheet of its own.
+    /// A page in Settings (with the AI services under it) instead of a sheet of its own: the model new chats start with.
     var inSettings = false
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var calm
@@ -25,7 +25,7 @@ struct ModelSheet: View {
     private static let legacyKey = "rocket.shortlist.v1"
 
     var body: some View {
-        let current = model.settings.builderModel.map(Thinking.base)
+        let current = picked.map(Thinking.base)
         let short = rows(current)
         let page = RKForm {
             if allModels.isEmpty { nothingYet }
@@ -80,19 +80,26 @@ struct ModelSheet: View {
             Button { turn(true) } label: { RKRow(icon: "grid", title: "All models", value: "\(allModels.count)") }
                 .buttonStyle(.plain).accessibilityIdentifier("allModels")
         }
+        RKFootnote(inSettings ? "New chats start with this one. Your other chats keep theirs."
+                   : slug == nil ? "Only for this app. Your other chats keep theirs." : "Only for this chat. Your other chats keep theirs.")
+            .accessibilityIdentifier("modelScope")
         thinking
     }
 
+    /// The model with the check mark.
+    private var picked: String? { inSettings ? model.settings.builderModel : model.modelId(slug) }
+
     /// How hard it thinks, only with the levels this model really has.
     @ViewBuilder private var thinking: some View {
-        let levels = model.settings.builderModel.map {
+        let levels = picked.map {
             Thinking.choices(for: $0, catalog: model.buildComputer.models.map(\.id), listed: model.buildComputer.models.effortTable)
         } ?? []
         if levels.count > 1 {
             VStack(alignment: .leading, spacing: 10) {
                 TKCaps("How hard it thinks")
                 RKSegments(options: levels.map { ($0.label, $0.label) },
-                           selection: Binding(get: { model.thinking(slug)?.label ?? levels[0].label }, set: { model.setThinking($0, for: slug) }))
+                           selection: Binding(get: { (inSettings ? model.usualThinking : model.thinking(slug))?.label ?? levels[0].label },
+                                              set: { inSettings ? model.setUsualThinking($0) : model.setThinking($0, for: slug) }))
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("thinkingPicker")
                 RKFootnote("More thinking takes longer and costs more.")
@@ -210,7 +217,7 @@ struct ModelSheet: View {
     /// The first time there are models, the list is saved as it looks, so it never shifts by itself.
     private func freeze() {
         guard saved == nil, !allModels.isEmpty else { return }
-        save(rows(model.settings.builderModel.map(Thinking.base)))
+        save(rows(picked.map(Thinking.base)))
     }
 
     private func save(_ r: [String]) {
@@ -227,6 +234,7 @@ struct ModelSheet: View {
     }
 
     private func pick(_ id: String) {
+        guard inSettings else { return model.pickModel(Thinking.base(id), for: slug) }
         Task { await model.updateSettings("rocket: builder model") { $0.builderModel = Thinking.base(id) } }
     }
 

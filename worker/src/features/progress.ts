@@ -24,17 +24,53 @@ export function readProgress(input: Record<string, any>, before: Progress | unde
   return { now, parts: parts.length ? parts : before?.parts ?? [], at }
 }
 
-/** "3 of 8 done", for the AI's own check of what it sent. */
-export const progressLine = (p: Progress) => `The owner sees: "${p.now}"${p.parts.length ? `, ${p.parts.filter((x) => x.state === 'done').length} of ${p.parts.length} parts done` : ''}.`
+const done = (p: Part[]) => p.filter((x) => x.state === 'done').length
+const allDone = (p: Part[]) => p.length > 0 && done(p) === p.length
 
-/** When the AI works on without saying where it is. `steps`: how many things it did since it last did. */
-export function progressNudge(p: Progress | undefined, steps: number): string | undefined {
-  if (!p) return steps === 4 || (steps > 4 && steps % 12 === 0)
+/**
+ * A step says which part it belongs to (`part`, 1 is the first). Going on to a part that wasn't started ticks off the
+ * ones it was on. Nobody has to remember to say so: on 29 Dec a run stood at "1 of 4 done" for seven minutes, with the
+ * third part nearly finished, and then went to "4 of 4 done" at once. Undefined when nothing changes.
+ */
+export function movedOn(p: Progress | undefined, part: unknown, at: number): Progress | undefined {
+  const i = Number(part) - 1
+  if (!p || p.parts[i]?.state !== 'open') return undefined
+  return { now: p.parts[i].title, at, parts: p.parts.map((x, j) => (j === i ? { ...x, state: 'doing' as const } : x.state === 'doing' && j < i ? { ...x, state: 'done' as const } : x)) }
+}
+
+/** The parts as the owner sees them while it still works: the last one is only finished when the reply is there. */
+export const whileWorking = (parts: Part[]): Part[] => (allDone(parts) ? parts.map((x, i) => (i === parts.length - 1 ? { ...x, state: 'doing' as const } : x)) : parts)
+
+/** And with the reply: when everything asked for is finished, so is the part it was on. */
+export const atTheEnd = (parts: Part[], finished: boolean): Part[] => (finished ? parts.map((x) => (x.state === 'doing' ? { ...x, state: 'done' as const } : x)) : parts)
+
+/** What the owner sees now, for the AI's own check of what it sent. `before`: what they saw until this call. */
+export function progressLine(p: Progress, before?: Progress): string {
+  if (!p.parts.length) return `The owner sees: "${p.now}".`
+  const on = p.parts.findIndex((x) => x.state === 'doing')
+  const sees = `The owner sees: "${p.now}", ${done(p.parts)} of ${p.parts.length} parts done${on >= 0 ? `, on part ${on + 1}, "${p.parts[on].title}"` : ''}.`
+  const at = before ? done(p.parts) - done(before.parts) : 0
+  if (at > 1) return `${sees} You ticked off ${at} parts at once: until now they saw nothing move, then all of it. Tick off each part in the moment it's finished, by giving the next part's number with your next command.`
+  // A new line over the same part: often it's on the next part already.
+  if (before && !allDone(p.parts) && before.now !== p.now && at === 0 && on >= 0 && before.parts[on]?.state === 'doing') return `${sees} Are you on another part by now? Then give its number with your next command.`
+  return sees
+}
+
+/**
+ * When the AI works on without saying where it is. `steps`: how many things it did since the owner last saw it move;
+ * `was`: how many at the last look (it can do several at once).
+ */
+export function progressNudge(p: Progress | undefined, steps: number, was = steps - 1): string | undefined {
+  const due = (at: (n: number) => boolean) => { for (let n = Math.max(0, was) + 1; n <= steps; n++) if (at(n)) return true; return false }
+  if (!p) return due((n) => n === 4 || (n > 4 && n % 12 === 0))
     ? "Rocket: the owner can't see where you are yet. Call show_progress along with your next step: what you're doing now, and all parts of what they asked for." : undefined
-  if (p.parts.length && p.parts.every((x) => x.state === 'done')) return steps > 0 && steps % 6 === 0
-    ? 'Rocket: the owner sees every part as done, but you are still working. Call show_progress along with your next step: what you\'re doing now, and the parts as they really are.' : undefined
-  return steps > 0 && steps % 15 === 0
-    ? `Rocket: for ${steps} steps the owner has been seeing "${p.now}". Call show_progress along with your next step if you're on something else now, or if a part is finished.` : undefined
+  if (allDone(p.parts)) return due((n) => n % 6 === 0)
+    ? 'Rocket: you ticked off every part, but you are still working. Call show_progress along with your next step: what you\'re doing now, and the parts as they really are.' : undefined
+  if (!due((n) => n === 6 || n === 14 || n % 25 === 0)) return undefined
+  const on = p.parts.findIndex((x) => x.state === 'doing')
+  return on >= 0
+    ? `Rocket: for ${steps} steps the owner has been seeing part ${on + 1} of ${p.parts.length}, "${p.parts[on].title}". Is it finished? Then give the next part's number with your next command. If you're still on it, go on.`
+    : `Rocket: for ${steps} steps the owner has been seeing "${p.now}". Give the number of the part you're on with your next command, or call show_progress if the parts have changed.`
 }
 
 /** Commands still running in the background when the AI stops. */

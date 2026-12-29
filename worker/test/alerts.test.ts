@@ -69,10 +69,10 @@ describe('turning alerts on', () => {
     const make = () => new Alerts({ root, url: 'https://rocket.example', fetch: a.fetch })
     const one = make()
     const code = new URL(one.link()).searchParams.get('code')!
-    expect(one.subscribe('x'.repeat(22), p.sub)).toBe(false)
-    expect(one.subscribe(undefined, p.sub)).toBe(false)
+    expect(one.subscribe('x'.repeat(22), p.sub)).toBeUndefined()
+    expect(one.subscribe(undefined, p.sub)).toBeUndefined()
     expect(one.on).toBe(false)
-    expect(one.subscribe(code, p.sub)).toBe(true)
+    expect(one.subscribe(code, p.sub)).toBeTruthy()
     // The code itself isn't kept.
     expect(fs.readFileSync(path.join(root, 'alerts.json'), 'utf8')).not.toContain(code)
     const again = make()
@@ -81,13 +81,45 @@ describe('turning alerts on', () => {
     expect(a.got[0]).toMatchObject({ url: APPLE, headers: { urgency: 'high', ttl: '86400', 'content-encoding': 'aes128gcm' } })
     expect(p.open(a.got[0].body)).toEqual({ web_push: 8030, notification: { title: 'Hi', body: 'There', navigate: 'https://rocket.example/__rocket/alerts/open?app=demo', lang: 'en-US', silent: false, tag: 'j1' } })
   })
+  /** The second report, 29 Dec: whoever had the link could send the owner's alerts to a phone of their own. */
+  it('once a phone is set up, its link moves the alerts to no other phone', async () => {
+    const a = apple(), mine = phone(), theirs = phone(), root = fs.mkdtempSync('/tmp/al-')
+    // The same helper gives every phone one address; another phone has another.
+    const other = { ...theirs.sub, endpoint: `${APPLE}-other` }, renewed = { ...mine.sub, endpoint: `${APPLE}-renewed` }
+    const al = new Alerts({ root, url: 'https://rocket.example', fetch: a.fetch })
+    const code = new URL(al.link()).searchParams.get('code')!
+    const word = al.subscribe(code, mine.sub)!
+    expect(al.subscribe(code, other)).toBeUndefined()
+    expect(al.subscribe(code, other, 'x'.repeat(22))).toBeUndefined()
+    await al.send({ title: 'Hi', body: 'There' })
+    expect(a.got.map((g) => g.url)).toEqual([APPLE])
+    // The phone itself, opened again, also after Apple gave it a new address.
+    expect(al.subscribe(code, mine.sub, word)).toBe(word)
+    expect(al.subscribe(code, renewed, word)).toBe(word)
+    await al.send({ title: 'Hi', body: 'There' })
+    expect(a.got.at(-1)!.url).toBe(`${APPLE}-renewed`)
+    // Neither the code nor the word is on disk.
+    expect(fs.readFileSync(path.join(root, 'alerts.json'), 'utf8')).not.toContain(word)
+  })
+  it('a phone set up before that goes on working, and gets its word when it opens the page', () => {
+    const root = fs.mkdtempSync('/tmp/al-'), p = phone(), make = () => new Alerts({ root, url: 'https://rocket.example' })
+    const code = new URL(make().link()).searchParams.get('code')!
+    make().subscribe(code, p.sub)
+    const file = path.join(root, 'alerts.json'), was = JSON.parse(fs.readFileSync(file, 'utf8'))
+    for (const x of was.phones) delete x.mine
+    fs.writeFileSync(file, JSON.stringify(was))
+    expect(make().subscribe(code, { ...p.sub, endpoint: `${APPLE}-other` })).toBeUndefined()
+    const word = make().subscribe(code, p.sub)
+    expect(word).toMatch(/^[A-Za-z0-9_-]{22}$/)
+    expect(make().subscribe(code, { ...p.sub, endpoint: `${APPLE}-renewed` }, word)).toBe(word)
+  })
   it('a link nobody used ends after a week', () => {
     let at = Date.parse('2026-12-27T12:00:00Z')
     const a = new Alerts({ root: fs.mkdtempSync('/tmp/al-'), url: 'https://rocket.example', now: () => at })
     const code = new URL(a.link()).searchParams.get('code')!
     expect(a.knows(code)).toBe(true)
     at += 8 * 86_400_000
-    expect(a.subscribe(code, phone().sub)).toBe(false)
+    expect(a.subscribe(code, phone().sub)).toBeUndefined()
   })
   it('a phone that took the page off its Home Screen is forgotten; another refusal is shown', async () => {
     const a = apple([403, 410]), al = new Alerts({ root: fs.mkdtempSync('/tmp/al-'), url: 'https://rocket.example', fetch: a.fetch })

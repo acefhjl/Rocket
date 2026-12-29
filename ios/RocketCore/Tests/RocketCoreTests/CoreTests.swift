@@ -83,7 +83,23 @@ final class SafetyTests: XCTestCase {
         for line in ["const token = localStorage.getItem('auth_token')", "apiKey: import.meta.env.VITE_API_KEY,", "const secret = crypto.randomUUID()",
                      "password: passwordController.text", "token: 'auth_token_key'", "token: ${{ secrets.GITHUB_TOKEN }}", "const token = sha256Digest(input)",
                      "API_KEY=process.env.API_KEY", "API_KEY=your-api-key-here", "TOKEN=$(cat token.txt)", "task-management-dashboard-app",
-                     "disk-usage-analyzer-tool-for-mac", "🚀 password = readLine2Now(x) 👩‍🚀"] {
+                     "disk-usage-analyzer-tool-for-mac",
+                     #"const headers = { Authorization: `Bearer ${token}` }"#,
+                     #"Authorization: Bearer your-token-goes-here"#,
+                     #"DATABASE_URL=postgres://user:password@localhost:5432/app"#,
+                     #"DATABASE_URL=postgres://${DB_USER}:${DB_PASS}@db/app"#,
+                     #"password: "Vergeten? Tik hier""#,
+                     #"password: "PasswordFieldLabelText""#,
+                     ##"password: "#password2""##,
+                     #"token: "https://example.com/oauth2/token?x=1""#,
+                     #"password: "^(?=.*[A-Z])(?=.*[0-9]).{8,}$""#,
+                     #"STORAGE_KEY=rocket.shortlist.v2"#,
+                     #"if (password != other1!) return"#,
+                     #"password: "me@example1.com""#,
+                     #"secret: "{{ vault.db1! }}""#,
+                     #"git clone https://github.com/a/b.git"#,
+                     #"let password = user1.password!"#,
+                     "🚀 password = readLine2Now(x) 👩‍🚀"] {
             XCTAssertEqual(SecretScrubber.scrub(line), line)
         }
         for (line, out) in [("password: hunter2hunter2hunter2", "password: [secret removed]"),
@@ -91,6 +107,20 @@ final class SafetyTests: XCTestCase {
                             ("DB_PASSWORD=correct-horse-battery", "DB_PASSWORD=[secret removed]"),
                             ("API_KEY=9f8a7b6c5d4e3f2a1b0c", "API_KEY=[secret removed]"),
                             ("bot 1234567890:AAH4kd93kd0sLs93kdL2kd93kd0sLs93kdX end", "bot [secret removed] end"),
+                            (#"password = "MyPassword123!""#, #"password = "[secret removed]""#),
+                            (#"password: "CorrectHorseBatteryStaple""#, #"password: "[secret removed]""#),
+                            (#"password: MyPassword123!"#, #"password: [secret removed]"#),
+                            (#"AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"#, #"AWS_SECRET_ACCESS_KEY=[secret removed]"#),
+                            (#"aws_access_key_id = AKIAIOSFODNN7EXAMPLE"#, #"aws_access_key_id = [secret removed]"#),
+                            (#"Authorization: Bearer a8f3k29dk20fk3k2zz91"#, #"Authorization: Bearer [secret removed]"#),
+                            (#"curl -H "Authorization: Bearer abcdefghijklmnopqrstuvwx" x"#, #"curl -H "Authorization: Bearer [secret removed]" x"#),
+                            (#"DATABASE_URL=postgres://app:Gh7tKq2pLm@db.example.com:5432/app"#, #"DATABASE_URL=postgres://app:[secret removed]@db.example.com:5432/app"#),
+                            (#"{"password":"Aa1!Bb2@Cc3#Dd4$","n":1}"#, #"{"password":"[secret removed]","n":1}"#),
+                            (#"{\"password\": \"Aa1!Bb2@Cc3#Dd4$\"}"#, #"{\"password\": \"[secret removed]\"}"#),
+                            (#"ENCRYPTION_KEY=9f8a7b6c5d4e3f2a1b0c"#, #"ENCRYPTION_KEY=[secret removed]"#),
+                            ("STRIPE_KEY=" + "sk_li" + "ve_51H8abcdEFGHijkl2345", "STRIPE_KEY=[secret removed]"),
+                            ("fly auth: " + "fm2" + "_lJPECAAAAAAAAAexampleAAAA", "fly auth: [secret removed]"),
+                            ("slack " + "xox" + "b-123456789012-abcdefghijkl", "slack [secret removed]"),
                             ("🚀 use sk-proj-a1B2c3D4e5F6g7H8 now, password=hunter2hunter2hunter2 👩‍🚀", "🚀 use [secret removed] now, password=[secret removed] 👩‍🚀")] {
             XCTAssertEqual(SecretScrubber.scrub(line), out)
         }

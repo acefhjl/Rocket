@@ -91,7 +91,7 @@ final class LiveBuilds {
         waiting.removeValue(forKey: job)?.cancel()
         var s = a.content.state
         let plan = AlertPlan.ended(project: "", slug: "", job: job, end)
-        s.phase = end.failed ? "Didn't work" : end.ending == .needsOwner ? "Needs you" : end.ending == .unfinished ? "Not finished" : "Done"
+        s.phase = RunEnd.stopped(end.text) && end.failed ? "Stopped" : end.failed ? "Didn't work" : end.ending == .needsOwner ? "Needs you" : end.ending == .unfinished ? "Not finished" : "Done"
         s.line = Self.short(plan.body)
         s.finished = true
         Task { await a.end(.init(state: s, staleDate: nil), dismissalPolicy: .after(Date().addingTimeInterval(15 * 60))) }

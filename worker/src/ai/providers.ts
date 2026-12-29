@@ -5,7 +5,7 @@ import { createGoogleGenerativeAI } from '@ai-sdk/google'
 import type { HMessage, ModelClient, StepResult, ReasoningPart } from './harness.js'
 import type { Price } from './spending.js'
 import type { ToolSpec } from './tools.js'
-import { checkPublicHttps } from '../security/urls.js'
+import { checkPublicHttps, publicFetch } from '../security/urls.js'
 
 /** Rule 10: a connection is a preset or custom, with a protocol and a base URL. */
 export interface Connection {
@@ -256,7 +256,9 @@ export function aiSdkClient(c: Connection, modelId: string, price: Price, contex
   // Thinking read from a copy of the stream (models behind an OpenAI-style endpoint, other than GPT on Responses).
   let sink: ((t: string) => void) | undefined
   let reading: Promise<void>[] = []
-  const base = fetch ?? globalThis.fetch
+  // A service somebody typed in: never one that leads inside this computer's own network.
+  const outside = c.preset === 'oneprovider' ? undefined : publicFetch
+  const base = fetch ?? outside ?? globalThis.fetch
   /** DeepSeek with Off chosen. */
   const thinkingOff = c.protocol === 'openai' && effortFor(c, effort) === 'none' && isDeepSeek(modelId)
   /** Thinking to hand back, one per assistant message of the request (models on Chat Completions). */
@@ -277,7 +279,7 @@ export function aiSdkClient(c: Connection, modelId: string, price: Price, contex
   let responses = useResponses(c, modelId)
   /** Turned off for this client when the model turns the thinking settings down (the reply matters more). */
   let thinking = true
-  const build = () => languageModel(c, modelId, undefined, c.protocol === 'openai' ? teeFetch : fetch, responses)
+  const build = () => languageModel(c, modelId, undefined, c.protocol === 'openai' ? teeFetch : fetch ?? outside, responses)
   let model = build()
   let providerOptions = reasoningOptions(c, effort, modelId, { responses, thinking })
   const rebuild = () => { model = build(); providerOptions = reasoningOptions(c, effort, modelId, { responses, thinking }) }

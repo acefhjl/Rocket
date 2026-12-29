@@ -213,7 +213,7 @@ struct ChatMemoryPage: View {
 
     var body: some View {
         let used = model.contextUsed(slug)
-        let window = model.contextWindow
+        let window = model.contextWindow(slug)
         let fraction = ChatContext.fraction(used: used.tokens, window: window)
         RKForm {
             VStack(spacing: 4) {
@@ -228,7 +228,7 @@ struct ChatMemoryPage: View {
                 RKSection {
                     ForEach(groups) { g in LabeledContent(g.id, value: ChatContext.short(g.tokens)).monospacedDigit() }
                 } footer: {
-                    Text(used.measured ? "Counted by \(model.settings.builderModel.flatMap(model.flyProviderName) ?? "OneProvider") on the last reply." : "Estimated until the first reply comes back.")
+                    Text(used.measured ? "Counted by \(model.modelId(slug).flatMap(model.flyProviderName) ?? "OneProvider") on the last reply." : "Estimated until the first reply comes back.")
                 }
             }
             VStack(spacing: 10) {

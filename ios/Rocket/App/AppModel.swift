@@ -33,6 +33,11 @@ final class AppModel {
     var settings = Settings()
     /// How hard the AI thinks, remembered per project ("default" is the last one picked anywhere). Kept on this phone.
     var thinkingPicks: [String: String] = UserDefaults.standard.dictionary(forKey: "thinkingPicks") as? [String: String] ?? [:]
+    /// The AI models picked in chats since Rocket opened (by chat id); they win over what rocket-data has. AppModel+ChatModel.
+    var chatPicks: [String: ChatPick] = [:]
+    /// The model picked on the New app screen, for the app that's about to be made.
+    var newAppPick: ChatPick?
+    @ObservationIgnored var settledModels: Set<String> = []
     var projects = ProjectsIndex()
     /// Kept on the phone too: after iOS closed Rocket, an app with a plan opened as if it had none.
     var roadmaps: [String: Roadmap] = [:] { didSet { if !demo, roadmaps != oldValue { PlanShelf.keep(roadmaps) } } }
@@ -1050,7 +1055,9 @@ final class AppModel {
             }
         }
         do {
-            do { try await knowModel() } catch { pendingSends[slug] = send; throw error }
+            await settleModel(slug, key)
+            do { try await knowModel(slug, chat: key) } catch { pendingSends[slug] = send; throw error }
+            holdModel(slug, key)
             try await ensureOpen(slug)
             var body: [String: Any] = [
                 "slug": slug, "message": send.text, "spentUsd": spentThisMonth,
@@ -1065,7 +1072,7 @@ final class AppModel {
             if send.planOnly { body["planOnly"] = true }
             body.attach(send.images, send.files)
             if !send.earlier.isEmpty { body["earlier"] = send.earlier }
-            addBuilder(slug, to: &body)
+            addBuilder(slug, chat: key, to: &body)
             Task { await self.nameThings(slug, chat: key) }
             let r = try await bc.call("POST", "/quick-build", body)
             if let job = r["jobId"] as? String {
@@ -1173,24 +1180,11 @@ final class AppModel {
         return m
     }
 
-    /// Claude models use OneProvider's Anthropic-style endpoint (prompt caching); others the OpenAI-style one.
-    /// The thinking level in use for a project's chats, or nil when the chosen model has no switch.
-    func thinking(_ slug: String?) -> ThinkingChoice? {
-        guard let id = settings.builderModel else { return nil }
-        let remembered = slug.flatMap { thinkingPicks[$0] } ?? thinkingPicks["default"]
-        return Thinking.resolve(model: id, catalog: buildComputer.models.map(\.id), remembered: remembered, listed: buildComputer.models.effortTable)
-    }
-
-    func setThinking(_ label: String, for slug: String?) {
-        if let slug { thinkingPicks[slug] = label }
-        thinkingPicks["default"] = label
-        UserDefaults.standard.set(thinkingPicks, forKey: "thinkingPicks")
-    }
-
     /// The builder model, connection and thinking level every AI job sends (OneProvider's `reasoning_effort` rides on the model).
-    func addBuilder(_ slug: String?, to body: inout [String: Any]) {
-        guard let id = settings.builderModel else { return }
-        let choice = thinking(slug)
+    /// `chat`: another chat than the one on screen.
+    func addBuilder(_ slug: String?, chat: String? = nil, to body: inout [String: Any]) {
+        guard let id = modelId(slug, chat: chat) else { return }
+        let choice = thinking(slug, chat: chat)
         let use = choice?.modelId ?? id
         guard var m = modelPayload(use) else { return }
         if let e = choice?.effort { m["effort"] = e }
@@ -1205,6 +1199,7 @@ final class AppModel {
         body["connection"] = connection(for: use)
     }
 
+    /// Claude models use OneProvider's Anthropic-style endpoint (prompt caching); others the OpenAI-style one.
     func connection(for id: String?) -> [String: Any] {
         if let id, let f = FlyModels.split(id), let r = flyRoutes[f.connection] {
             return ["id": "fly-\(f.connection)", "preset": "custom", "protocol": r.wire, "baseURL": r.baseURL, "name": r.name]
@@ -1275,6 +1270,7 @@ final class AppModel {
     /// Chats and running jobs leave this phone: memory first, because changing them schedules a save.
     func forgetChats() {
         threads = [:]; chatLists = [:]; activeChat = [:]; jobThreads = [:]
+        chatPicks = [:]; newAppPick = nil; settledModels = []
         queuedChats = [:]; pendingSends = [:]
         buildComputer.forgetRunning()
         ChatStore.shared.clear()
