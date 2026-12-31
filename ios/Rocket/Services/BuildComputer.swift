@@ -88,6 +88,10 @@ final class BuildComputer {
     /// What each running job shows, by job. Each in an object of its own: a word of its thinking redraws one line, not the
     /// whole chat (it did several times a second, which made the phone slow on long chats).
     var runs: [String: LiveRunState] = [:]
+    /// The owner's vault: what Rocket has, by name, and the open boxes. Values never come back to the phone.
+    var vault = Vault()
+    /// What was put in a box (or turned down) during the runs that are going.
+    var secretAnswers: [SecretAnswer] = []
     /// The connection to Rocket's computer is down right now. Whatever runs there goes on.
     var offline = false
     /// Tool names each running job used (to tell a clone or a plain answer from a new app version).
@@ -326,6 +330,7 @@ final class BuildComputer {
             await catchUp(app)
             // Runs still going on the computer (started before the app was closed), then connectors and providers.
             await syncRunning(app)
+            await loadVault()
             Task { await loadMachine(); await app.loadFly(); await CrashReports.shared.send(self); await app.nameOldApps() }
         } catch {
             let f = error as? FriendlyError
@@ -719,6 +724,13 @@ final class BuildComputer {
         guard status == .ready else { return }
         connectSocket(app)
         await syncRunning(app)
+        await loadVault()
+    }
+
+    /// Everything the computer has in the vault, and the boxes that wait. Changes come in by themselves ("vault" below).
+    func loadVault() async {
+        guard !LaunchOptions.demo, onSprite, isReady, let r = try? await call("GET", "/vault"), let v = Vault(r) else { return }
+        if v != vault { vault = v }
     }
 
     /// Still not reached: again after 5, 10, 20, 30… seconds, for as long as Rocket is open.
@@ -732,6 +744,7 @@ final class BuildComputer {
                 guard self.offline, !Task.isCancelled else { break }
                 self.connectSocket(app)
                 await self.syncRunning(app)
+                await self.loadVault()
             }
             self?.retrying = nil
         }
@@ -785,6 +798,7 @@ final class BuildComputer {
     /// Signed out or wiped: nothing about past runs stays on the phone.
     func forgetRunning() {
         runningJob = [:]; jobStarted = [:]; events = [:]; runs = [:]; jobTools = [:]; jobTitles = [:]; buildJobs = []
+        vault = Vault(); secretAnswers = []
         live.endLeftovers(except: [])
     }
 
@@ -871,6 +885,9 @@ final class BuildComputer {
                     events[slug, default: []].append(ev)
                     live.update(job: job, line: ev.text, needsYou: true)
                 }
+                // The same for a box it stands at. The box itself is in the vault's list.
+                if case .needsSecret(let rid, let label) = CheckIn.read(r) { standsAtBox(rid, label, slug: slug, job: job) }
+                else { events[slug]?.removeAll { $0.type == "needs_secret" && $0.jobId == job } }
                 continue
             }
             guard runningJob[slug] == job else { continue }
@@ -900,9 +917,27 @@ final class BuildComputer {
         Task { await app.loadThread(slug, chat: app.jobThreads[job] ?? app.chatKey(slug)); await app.loadRoadmap(slug) }
     }
 
+    /// The run waits at a box: the chat says so, and the Lock Screen card.
+    private func standsAtBox(_ id: String, _ label: String, slug: String, job: String) {
+        guard !(events[slug] ?? []).contains(where: { $0.type == "needs_secret" && $0.requestId == id }) else { return }
+        var ev = WorkerEvent(type: "needs_secret", text: "Needs this from you: \(label)", jobId: job)
+        ev.requestId = id
+        events[slug, default: []].append(ev)
+        live.update(job: job, line: ev.text, needsYou: true)
+    }
+
     private func handle(_ s: String, _ app: AppModel) {
-        guard let obj = (try? JSONSerialization.jsonObject(with: Data(s.utf8))) as? [String: Any],
-              let slug = obj["slug"] as? String, let jobId = obj["jobId"] as? String, let type = obj["type"] as? String else { return }
+        guard let obj = (try? JSONSerialization.jsonObject(with: Data(s.utf8))) as? [String: Any] else { return }
+        // The vault belongs to no app and no run: the whole of it, each time something changed.
+        if obj["type"] as? String == "vault" {
+            if let v = Vault(obj), v != vault { vault = v }
+            // A box was filled in just as its run ended.
+            if let g = obj["goOn"] as? [String: Any], let slug = g["slug"] as? String, let label = g["label"] as? String {
+                Task { await app.goOnWithVault(slug, chat: g["threadId"] as? String ?? slug, label: label) }
+            }
+            return
+        }
+        guard let slug = obj["slug"] as? String, let jobId = obj["jobId"] as? String, let type = obj["type"] as? String else { return }
         if type == "done" || type == "failed" {
             guard !endedJobs.contains(jobId) else { return }
             endedJobs.insert(jobId)
@@ -963,6 +998,16 @@ final class BuildComputer {
                 let name = (a["name"] as? String ?? "make a change").replacingOccurrences(of: "_", with: " ")
                 app.askIfAway(slug: slug, requestId: r, actionHash: h, action: name, deletesData: Self.deletesData(a))
             }
+        case "needs_secret":
+            guard let id = obj["requestId"] as? String else { return }
+            let label = obj["label"] as? String ?? "a password or key"
+            standsAtBox(id, label, slug: slug, job: jobId)
+            app.askForSecretIfAway(slug: slug, requestId: id, label: label)
+            return
+        case "secret_answered":
+            events[slug]?.removeAll { $0.type == "needs_secret" && $0.requestId == obj["requestId"] as? String }
+            live.update(job: jobId, line: runs[jobId]?.progress?.line ?? "Going on")
+            return
         case "done":
             if runningJob[slug] == jobId { runningJob[slug] = nil }
             buildJobs.remove(jobId)
@@ -1026,6 +1071,7 @@ final class BuildComputer {
             live.finish(job: jobId, ev.end)
             // The live lines were only for the working card; a finished job's lines go, so the list never grows without end.
             events[slug]?.removeAll { $0.jobId == jobId }
+            secretAnswers.removeAll { $0.slug == slug }
             runs[jobId] = nil
             jobTools[jobId] = nil
             jobStarted[jobId] = nil

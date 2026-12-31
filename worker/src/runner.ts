@@ -6,6 +6,8 @@ import { WORKING_ROOM } from './ai/compaction.js'
 import { FileTools, toolsFor, checkCommand, AGENT_TOOL, PROGRESS_TOOL, type ToolSpec } from './ai/tools.js'
 import { Budget } from './ai/spending.js'
 import { firstSentence, versionLabel } from './features/naming.js'
+import { ASK_SECRET_TOOL } from './features/vault.js'
+import { stageAll, staged, leftOutLine } from './security/stage.js'
 
 export interface QuickBuildInput {
   projectDir: string
@@ -22,7 +24,8 @@ export interface QuickBuildInput {
   askFirst: boolean
   approve: (call: { name: string; input: Record<string, any> }) => Promise<boolean | 'later'>
   /** `helper`: a sub-agent runs it, which can't read the owner's messages. */
-  runCommand: (cmd: string, o?: { minutes?: number; helper?: boolean; background?: boolean; about?: string }) => Promise<string>
+  /** `secrets`: names from the owner's vault that something in the command reads by itself. */
+  runCommand: (cmd: string, o?: { minutes?: number; helper?: boolean; background?: boolean; about?: string; secrets?: unknown }) => Promise<string>
   /** Until a command in the background ends. */
   wait?: (minutes?: number) => Promise<string>
   /** The AI is finished and its changes get saved next: whatever it left running has to end first. */
@@ -114,7 +117,7 @@ export async function quickBuild(i: QuickBuildInput): Promise<QuickBuildResult> 
           const r = await runTurn({
             system: `${system}\n\nYou are a sub-agent of Rocket's builder, working for the owner on one task. Do it fully with your tools, then reply with a short, plain report: what you did, what you found (exact numbers, files and lines), and anything left. Nobody can answer questions while you work.`,
             protectedParts, history: [{ role: 'user', provenance: 'owner', text: `Task from Rocket's builder (working for the owner):\n${task}` }],
-            tools: tools.filter((t) => t.name !== 'agent' && t.name !== 'wait' && t.name !== PROGRESS_TOOL.name), ceiling: WORKING_ROOM, model: i.model, cheap: i.cheap, budget: i.budget,
+            tools: tools.filter((t) => t.name !== 'agent' && t.name !== 'wait' && t.name !== PROGRESS_TOOL.name && t.name !== ASK_SECRET_TOOL.name), ceiling: WORKING_ROOM, model: i.model, cheap: i.cheap, budget: i.budget,
             approve: i.askFirst ? i.approve : undefined, ask: i.approve, mustAsk: i.mustAsk, onEvent: sink, onLedger: (e) => i.onLedger({ ...e, helper: true }), onLimit: i.onLimit, execute,
           }).finally(() => { helper = false })
           subAgentWrites += r.writes
@@ -125,7 +128,7 @@ export async function quickBuild(i: QuickBuildInput): Promise<QuickBuildResult> 
         case 'read_file': return files.read(input.path, input.from)
         case 'write_file': return files.write(input.path, input.content)
         case 'edit_file': return files.edit(input.path, input.old_text, input.new_text, input.replace_all === true)
-        case 'bash': return i.runCommand(checkCommand(input.command), { minutes: input.minutes, helper, about: toolAbout(input), background: input.background === true && !helper && !!i.wait })
+        case 'bash': return i.runCommand(checkCommand(input.command), { minutes: input.minutes, helper, about: toolAbout(input), background: input.background === true && !helper && !!i.wait, secrets: input.secrets })
         case 'wait': return i.wait!(input.minutes)
         case 'view_image': return viewImage(i.projectDir, String(input.path ?? ''))
         case 'delete_file': return files.remove(input.path)
@@ -162,8 +165,8 @@ export async function quickBuild(i: QuickBuildInput): Promise<QuickBuildResult> 
   let appChanged: boolean | undefined
   if (result.writes + subAgentWrites > 0 && !i.planOnly) {
     const g = (a: string[]) => git(i.projectDir, a, { allowFileProtocol: i.allowFileProtocol })
-    await g(['add', '-A'])
-    if (await g(['status', '--porcelain'])) {
+    const left = await stageAll(i.projectDir, g)
+    if (await staged(g)) {
       // What changed, never the first words of the request: that's how the owner finds a version again in History.
       const subject = (i.commitSubject ?? (await i.nameVersion?.(i.message, result.text)) ?? firstSentence(result.text) ?? 'Changed the app').slice(0, 72)
       const trailer = i.milestoneId ? `\n\nMilestone: ${i.milestoneId}` : ''
@@ -171,6 +174,7 @@ export async function quickBuild(i: QuickBuildInput): Promise<QuickBuildResult> 
       commitSha = await g(['rev-parse', 'HEAD'])
       appChanged = (await g(['show', '--name-only', '--pretty=format:', 'HEAD'])).split('\n').some((f) => f && !f.startsWith('.rocket/'))
     }
+    if (left.length) result.text = `${result.text}\n\n${leftOutLine(left)}`.trim()
   }
   return { ...result, commitSha, appChanged }
 }

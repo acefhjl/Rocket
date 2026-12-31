@@ -99,6 +99,9 @@ final class SafetyTests: XCTestCase {
                      #"secret: "{{ vault.db1! }}""#,
                      #"git clone https://github.com/a/b.git"#,
                      #"let password = user1.password!"#,
+                     #"secret: "KubernetesSecretNameForPods""#, #"const secret = "clientSecret2024""#, #"password: "Step2""#, #"secret: "Production2024""#,
+                     #"secret: "sha256Digest""#, "Server=db;User=sa;Password=${DB_PASS};", "Server=db;User=sa;Password={0};", "Server=db;User=sa;Password=password;",
+                     "CSRFTOKEN=your-token-goes-here", "PGPASSWORD=$DB_PASSWORD psql",
                      "🚀 password = readLine2Now(x) 👩‍🚀"] {
             XCTAssertEqual(SecretScrubber.scrub(line), line)
         }
@@ -121,6 +124,15 @@ final class SafetyTests: XCTestCase {
                             ("STRIPE_KEY=" + "sk_li" + "ve_51H8abcdEFGHijkl2345", "STRIPE_KEY=[secret removed]"),
                             ("fly auth: " + "fm2" + "_lJPECAAAAAAAAAexampleAAAA", "fly auth: [secret removed]"),
                             ("slack " + "xox" + "b-123456789012-abcdefghijkl", "slack [secret removed]"),
+                            (#"password = "Fluffy2019""#, #"password = "[secret removed]""#),
+                            (#"password = "Password123""#, #"password = "[secret removed]""#),
+                            (#"password = "Secret123""#, #"password = "[secret removed]""#),
+                            ("password: Fluffy2019", "password: [secret removed]"),
+                            (#"{\"password\": \"BlueHorse77\"}"#, #"{\"password\": \"[secret removed]\"}"#),
+                            (#"secret: "CorrectHorseBatteryStaple""#, #"secret: "[secret removed]""#),
+                            ("Connection string: Server=db;User=sa;Password=reallyStrongPwd123;", "Connection string: Server=db;User=sa;Password=[secret removed];"),
+                            (#""Data Source=db.example.com;Initial Catalog=app;User ID=sa;Pwd=Blue77""#, #""Data Source=db.example.com;Initial Catalog=app;User ID=sa;Pwd=[secret removed]""#),
+                            ("PGPASSWORD=supersecretpassword psql -h db", "PGPASSWORD=[secret removed] psql -h db"),
                             ("🚀 use sk-proj-a1B2c3D4e5F6g7H8 now, password=hunter2hunter2hunter2 👩‍🚀", "🚀 use [secret removed] now, password=[secret removed] 👩‍🚀")] {
             XCTAssertEqual(SecretScrubber.scrub(line), out)
         }

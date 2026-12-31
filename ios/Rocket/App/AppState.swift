@@ -18,10 +18,12 @@ extension AppModel {
 
     func state(of slug: String) -> AppState {
         if buildComputer.runningJob[slug] != nil {
-            if !openQuestions(slug).isEmpty { return AppState(word: "Needs you", pulse: .need) }
+            if !openQuestions(slug).isEmpty || waitsForSecret(slug) { return AppState(word: "Needs you", pulse: .need) }
             return AppState(word: buildComputer.isBuilding(slug) ? "Building" : "Working", pulse: .busy)
         }
         if limitPaused[slug] != nil { return AppState(word: "Paused", pulse: .need) }
+        // A box for a password or key is still open in the chat.
+        if !secretAsks(slug).isEmpty { return AppState(word: "Needs you", pulse: .need) }
         // The last reply left work open, or waits for an answer: then nothing is "up to date".
         if let last = visibleThread(slug).last, last.role == .assistant, let ending = last.ending.flatMap(RunEnding.init) {
             if failedReplies.contains(last.id), RunEnd.stopped(last.text) { return AppState(word: "Stopped", quiet: true) }

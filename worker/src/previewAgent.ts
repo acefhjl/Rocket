@@ -4,6 +4,7 @@ import path from 'node:path'
 import { spawn, execFile } from 'node:child_process'
 import { createServer, type SecretStore } from './server.js'
 import { safeProjectPath } from './security/paths.js'
+import { hide } from './security/known.js'
 import { checkCommand } from './ai/tools.js'
 import { applyHashRouting, PUBLISH_BASE } from './features/publishSite.js'
 
@@ -106,25 +107,26 @@ export function commandEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.Process
 }
 
 /** Starts a command with bash in its own process group, so it can be stopped together with everything it started. */
-export function spawnBash(cmd: string, cwd: string) {
+/** `vault`: the saved passwords and keys this command uses (features/vault.ts). */
+export function spawnBash(cmd: string, cwd: string, vault: Record<string, string> = {}) {
   // Plain bash: a login shell resets PATH on Debian, which hid cargo (16 Dec). The tool folders go first on PATH.
   const home = process.env.HOME ?? '/home/user'
   const PATH = [...new Set(['/usr/local/cargo/bin', `${home}/.cargo/bin`, `${home}/.local/bin`, ...(process.env.PATH ?? '').split(':'), '/usr/local/sbin', '/usr/local/bin', '/usr/sbin', '/usr/bin', '/sbin', '/bin'].filter(Boolean))].join(':')
   // Rust's folders only where Rocket installed it there (the preview computer); a Sprite brings its own setup.
   const rust = fs.existsSync('/usr/local/cargo/bin') ? { RUSTUP_HOME: process.env.RUSTUP_HOME ?? '/usr/local/rustup', CARGO_HOME: process.env.CARGO_HOME ?? '/usr/local/cargo' } : {}
-  return spawn('bash', ['-c', cmd], { cwd, env: { ...commandEnv(), PATH, ...rust, CI: '1', CARGO_TERM_COLOR: 'never', DEBIAN_FRONTEND: 'noninteractive' }, stdio: ['ignore', 'pipe', 'pipe'], detached: true })
+  return spawn('bash', ['-c', cmd], { cwd, env: { ...commandEnv(), PATH, ...rust, CI: '1', CARGO_TERM_COLOR: 'never', DEBIAN_FRONTEND: 'noninteractive', ...vault }, stdio: ['ignore', 'pipe', 'pipe'], detached: true })
 }
 
 /** Runs a command with bash for up to 20 minutes; a stuck one is stopped. Output: the last 20,000 characters. */
-export function shell(cmd: string, cwd: string, timeoutMs = 20 * 60_000): Promise<{ code: number; output: string }> {
+export function shell(cmd: string, cwd: string, timeoutMs = 20 * 60_000, vault?: Record<string, string>): Promise<{ code: number; output: string }> {
   return new Promise((resolve) => {
     let out = ''
     const keep = (b: Buffer) => { out += b.toString(); if (out.length > 60_000) out = out.slice(-40_000) }
-    const child = spawnBash(cmd, cwd)
+    const child = spawnBash(cmd, cwd, vault)
     child.stdout.on('data', keep); child.stderr.on('data', keep)
     const timer = setTimeout(() => { out += `\n[stopped after ${Math.round(timeoutMs / 60_000)} minutes]`; try { process.kill(-child.pid!, 'SIGKILL') } catch { child.kill('SIGKILL') } }, timeoutMs)
     child.on('error', (e) => { clearTimeout(timer); resolve({ code: 127, output: String(e.message) }) })
-    child.on('close', (code) => { clearTimeout(timer); resolve({ code: code ?? 1, output: out.slice(-20_000) }) })
+    child.on('close', (code) => { clearTimeout(timer); resolve({ code: code ?? 1, output: hide(out).slice(-20_000) }) })
   })
 }
 

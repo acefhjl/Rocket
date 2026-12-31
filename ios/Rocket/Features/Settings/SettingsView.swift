@@ -2,7 +2,7 @@ import SwiftUI
 import RocketCore
 
 /// The pages inside Settings.
-enum SettingsRoute: Hashable { case model, aiProviders, appearance, notifications, github, storage, buildComputer, connectors, skills, phone, supabase, allowances, backup }
+enum SettingsRoute: Hashable { case model, aiProviders, appearance, notifications, github, storage, buildComputer, vault, connectors, skills, phone, supabase, allowances, backup }
 
 /// Settings: you, then short groups of rows that each open their own page, then Sign out.
 struct SettingsSheet: View {
@@ -22,6 +22,7 @@ struct SettingsSheet: View {
         case "settings-appearance": return [.appearance]
         case "settings-github", "settings-sign-in-ended": return [.github]
         case "settings-storage": return [.storage]
+        case "settings-vault", "settings-vault-item": return [.vault]
         case "settings-skills", "integrations-add-skill", "integrations-skill-search": return [.skills]
         case "settings-phone": return [.phone]
         case "settings-computer": return [.buildComputer]
@@ -72,6 +73,7 @@ struct SettingsSheet: View {
         case .github: GitHubPage()
         case .storage: StoragePage()
         case .buildComputer: BuildComputerPage()
+        case .vault: VaultPage()
         case .connectors: IntegrationsView()
         case .skills: SkillsPage()
         case .phone: PhonePage()
@@ -93,6 +95,10 @@ struct SettingsSheet: View {
                 RKDivider()
                 link(.connectors) { RKRow(icon: "plug", title: "Connectors", value: connectors) }.accessibilityIdentifier("connectorsRow")
                 RKDivider()
+                if BuildComputer.machineURLSet {
+                    link(.vault) { RKRow(icon: "lock", title: "Vault", value: model.buildComputer.vault.items.isEmpty ? nil : "\(model.buildComputer.vault.items.count)") }.accessibilityIdentifier("vaultRow")
+                    RKDivider()
+                }
                 link(.skills) { RKRow(icon: "skill", title: "Skills", value: model.skills.isEmpty ? nil : "\(model.skills.count)") }.accessibilityIdentifier("skillsRow")
             }
             RKGroup {

@@ -36,6 +36,7 @@ public enum StepLines {
         case "canvas_tidy": return ("Tidied the Canvas", "square.grid.2x2")
         case "canvas_copy_to_project": return ("Copied from the Canvas", "square.and.arrow.down")
         case "view_image": return ("Looked at", "photo")
+        case "ask_secret": return ("Asked you for", "key")
         default:
             if tool.hasPrefix("phone_") { return (RunOutcome.stepLabel(tool: tool, ok: true), "iphone") }
             return (RunOutcome.stepLabel(tool: tool, ok: true), "puzzlepiece.extension")
@@ -122,6 +123,7 @@ public enum StepLines {
         case "skill_open": return "Reading a guide"
         case "send_file": return "Getting a file ready for you"
         case "wait": return "Waiting for something slow"
+        case "ask_secret": return target.map { "Needs this from you: \($0)" } ?? "Needs something from you"
         default:
             if tool.hasPrefix("milestone_") { return "Updating the plan" }
             if tool.hasPrefix("canvas_") { return "Working on the Canvas" }

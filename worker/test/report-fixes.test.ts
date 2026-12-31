@@ -40,6 +40,10 @@ describe('taking keys out leaves code alone', () => {
     "secret: \"{{ vault.db1! }}\"",
     "git clone https://github.com/a/b.git",
     "let password = user1.password!",
+    // Names of things after the same words, and what an example has.
+    "secret: \"KubernetesSecretNameForPods\"", "const secret = \"clientSecret2024\"", "password: \"Step2\"", "secret: \"Production2024\"",
+    "secret: \"sha256Digest\"", "Server=db;User=sa;Password=${DB_PASS};", "Server=db;User=sa;Password={0};", "Server=db;User=sa;Password=password;",
+    "CSRFTOKEN=your-token-goes-here", "PGPASSWORD=$DB_PASSWORD psql",
   ])('%s', (l) => expect(scrub(l)).toBe(l))
   it.each([
     ['password: hunter2hunter2hunter2', 'password: [secret removed]'],
@@ -65,6 +69,16 @@ describe('taking keys out leaves code alone', () => {
     ["STRIPE_KEY=" + 'sk_li' + 've_51H8abcdEFGHijkl2345', "STRIPE_KEY=[secret removed]"],
     ["fly auth: " + 'fm2' + '_lJPECAAAAAAAAAexampleAAAA', "fly auth: [secret removed]"],
     ["slack " + 'xox' + 'b-123456789012-abcdefghijkl', "slack [secret removed]"],
+    // The third, 31 Dec: a word with a number after it, and names without an underscore.
+    ["password = \"Fluffy2019\"", "password = \"[secret removed]\""],
+    ["password = \"Password123\"", "password = \"[secret removed]\""],
+    ["password = \"Secret123\"", "password = \"[secret removed]\""],
+    ["password: Fluffy2019", "password: [secret removed]"],
+    ["{\\\"password\\\": \\\"BlueHorse77\\\"}", "{\\\"password\\\": \\\"[secret removed]\\\"}"],
+    ["secret: \"CorrectHorseBatteryStaple\"", "secret: \"[secret removed]\""],
+    ["Connection string: Server=db;User=sa;Password=reallyStrongPwd123;", "Connection string: Server=db;User=sa;Password=[secret removed];"],
+    ["\"Data Source=db.example.com;Initial Catalog=app;User ID=sa;Pwd=Blue77\"", "\"Data Source=db.example.com;Initial Catalog=app;User ID=sa;Pwd=[secret removed]\""],
+    ["PGPASSWORD=supersecretpassword psql -h db", "PGPASSWORD=[secret removed] psql -h db"],
   ])('%s', (l, out) => expect(scrub(l)).toBe(out))
   it('finds a quoted key inside a saved message', () => {
     expect(scrubAll({ text: 'set password = "hunter2hunter2hunter2"', n: 1, more: ['token = getToken(req)', null] }))

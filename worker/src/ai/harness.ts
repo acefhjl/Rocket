@@ -2,6 +2,7 @@ import { compactionPoint, estimateTokens, SUMMARY_PROMPT, protectedBudget, tooLo
 import { Budget, cost, reservation, type Price, type Usage } from './spending.js'
 import { validateCall, ToolInputError, type ToolSpec } from './tools.js'
 import { scrub } from '../security/scrub.js'
+import { hide } from '../security/known.js'
 
 /** A message in the harness's own neutral shape; adapters turn it into each provider's format. */
 export type HMessage =
@@ -202,8 +203,8 @@ export function stepDetail(name: string, input: unknown, result: string): { inpu
   const isCommand = name === 'bash' || name === 'run_command'
   const cut = (s: string, n: number, tail: boolean) => (s.length <= n ? s : tail ? `…${s.slice(-n)}` : `${s.slice(0, n)}…`)
   return {
-    ...(raw ? { input: scrub(cut(raw, 4000, false)) } : {}),
-    ...(out ? { output: scrub(cut(out, isCommand ? 4000 : 2500, isCommand)) } : {}),
+    ...(raw ? { input: scrub(cut(hide(raw), 4000, false)) } : {}),
+    ...(out ? { output: scrub(cut(hide(out), isCommand ? 4000 : 2500, isCommand)) } : {}),
   }
 }
 
@@ -217,7 +218,7 @@ export function toolAbout(input: unknown): string | undefined {
 /** What a tool call was about, for the chat's step list: a path, a command, a search, an address… */
 export function toolTarget(input: unknown): string | undefined {
   const i = (input ?? {}) as Record<string, unknown>
-  for (const k of ['path', 'dir', 'command', 'task', 'query', 'url', 'repo', 'name', 'title', 'id', 'folder']) {
+  for (const k of ['path', 'dir', 'command', 'task', 'query', 'url', 'label', 'repo', 'name', 'title', 'id', 'folder']) {
     const v = i[k]
     if (typeof v === 'string' && v.trim()) return scrub(v.trim().replace(/\s+/g, ' ')).slice(0, 160)
   }
@@ -494,14 +495,14 @@ async function turnLoop(o: TurnOptions): Promise<TurnResult> {
           const out = await o.execute({ name: call.name, input })
           if (typeof out === 'string') result = out
           else { result = out.text; images = out.images; if (out.target) shownTarget = out.target }
-          result = capToolResult(result)
+          result = capToolResult(hide(result))
           if (spec.write) writes++
         }
         o.onEvent?.({ type: 'tool', name: call.name, ok: !isError, detail: result.slice(0, 200), target: shownTarget ?? toolTarget(call.input), ...(about ? { about } : {}), ...stepDetail(call.name, call.input, result) })
       } catch (e) {
         isError = true
         if (e instanceof ToolInputError) malformedInARow++
-        result = `Error: ${(e as Error).message}`
+        result = `Error: ${hide((e as Error).message)}`
         o.onEvent?.({ type: 'tool', name: call.name, ok: false, detail: result, target: toolTarget(call.input), ...(about ? { about } : {}), ...stepDetail(call.name, call.input, result) })
       }
       history.push({ role: 'tool', toolCallId: call.id, toolName: call.name, result: isError ? result : asData(`tool:${call.name}`, result), isError })
