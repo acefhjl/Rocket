@@ -33,13 +33,18 @@ struct VaultPage: View {
     }
 
     private func groups(_ vault: Vault) -> some View {
-        HStack(spacing: 8) {
-            ForEach(Vault.Group.allCases, id: \.self) { g in
-                Button { withAnimation(.snappy) { group = g } } label: { Text("\(g.rawValue) \(vault.count(g))").monospacedDigit() }
-                    .buttonStyle(PillButtonStyle(prominent: g == group))
-                    .accessibilityAddTraits(g == group ? .isSelected : [])
+        ScrollView(.horizontal) {
+            HStack(spacing: 8) {
+                ForEach(Vault.Group.allCases, id: \.self) { g in
+                    Button { withAnimation(.snappy) { group = g } } label: { Text("\(g.rawValue) \(vault.count(g))").fixedSize() }
+                        .buttonStyle(PillButtonStyle(prominent: g == group))
+                        .accessibilityAddTraits(g == group ? .isSelected : [])
+                }
             }
+            .padding(.horizontal, 16)
         }
+        .scrollIndicators(.hidden)
+        .padding(.horizontal, -16)
     }
 
     @ViewBuilder private func list(_ items: [VaultItem]) -> some View {
