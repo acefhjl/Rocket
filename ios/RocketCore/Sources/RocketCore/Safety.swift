@@ -68,8 +68,8 @@ public enum SecretScrubber {
     private static func rule(_ p: String, _ o: NSRegularExpression.Options = .caseInsensitive) -> NSRegularExpression? { try? NSRegularExpression(pattern: p, options: o) }
     /// `password: …`, `API_KEY=…`, `"token": "…"`
     private static let named = rule(#"((?:api[_-]?key|secret|password|token)["']?\s*[:=]\s*)(["'`]?)([A-Za-z0-9_.+/=\-]{12,})"#)
-    /// A line of an env file or a shell: DB_PASSWORD=correct-horse-battery. No spaces, so it isn't code.
-    private static let env = rule(#"\b((?:[A-Z][A-Z0-9_]*_)?(?:API_?KEY|SECRET|PASSWORD|TOKEN)(?:_[A-Z0-9_]+)?=)(["']?)([A-Za-z0-9_.+/=@!%^*\-]{12,})(?![(\[{$])"#, [])
+    /// A line of an env file or a shell: DB_PASSWORD=correct-horse-battery, PGPASSWORD=… No spaces, so it isn't code.
+    private static let env = rule(#"\b((?:[A-Z][A-Z0-9_]*)?(?:API_?KEY|SECRET|PASSWORD|TOKEN)(?:_[A-Z0-9_]+)?=)(["']?)([A-Za-z0-9_.+/=@!%^*\-]{12,})(?![(\[{$])"#, [])
     /// Any other KEY=: STORAGE_KEY=list.v2 is a name, so only what reads like a key goes.
     private static let envKey = rule(#"\b([A-Z][A-Z0-9_]*_KEY(?:_[A-Z0-9_]+)?=)(["']?)([A-Za-z0-9_.+/=\-]{12,})"#, [])
     /// Amazon's secret keys hold slashes, so they look like a path. They are always 40 characters.
@@ -78,6 +78,8 @@ public enum SecretScrubber {
     private static let bearer = rule(#"(authorization\\?["'`]?\s*[:=,]\s*)(\\?["'`]?(?:bearer|basic|token|apikey)\s+)([A-Za-z0-9_.~+/=\-]{12,})"#)
     /// postgres://user:password@host
     private static let login = rule(#"(\b[a-z][a-z0-9+.\-]*://)([^\s:/@"'`<>]*:)([^\s@/"'`]{3,})(?=@)"#)
+    /// Server=db;User=sa;Password=…; the line programs use to reach a database.
+    private static let connection = rule(#"(\b(?:server|host|data source|user(?: ?id)?|uid|database|initial catalog)\s*=[^;"'`\r\n]{1,200};(?:[^;"'`\r\n]{1,200};){0,20}?\s*(?:password|pwd)\s*=\s*)()([^\s;"'`\\]{3,200})"#)
     /// A password in quotes, with signs in it: "MyPassword123!".
     private static let quoted = rule(#"((?:api[_-]?key|secret|password|passwd|passphrase|token)\\?["']?\s*[:=]\s*)(\\?["'`])([^\s"'`\\]{8,200})(?=\\?["'`])"#)
     /// The same without quotes, at the end of a line (YAML, a note): password: MyPassword123!
@@ -89,20 +91,29 @@ public enum SecretScrubber {
             out = re.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: "[secret removed]")
         }
         out = replace(aws, in: out) { _, _, _ in true }
-        out = replace(login, in: out) { value, _, _ in !has(#"(?i)^(?:pass(?:word|wd)?|pw|postgres|mysql|root|admin|user|secret|token|test|example|change-?me|x+|\*+|\.+)$|[$<>{}]"#, value) }
+        out = replace(login, in: out) { value, _, _ in !isExampleLogin(value) }
+        out = replace(connection, in: out) { value, _, _ in !isExampleLogin(value) && !isPlaceholder(value) }
         out = replace(bearer, in: out) { value, _, _ in !isPlaceholder(value) && (readsLikeKey(value, quoted: true, next: "") || has("[A-Za-z0-9]{20}", value)) }
         out = replace(env, in: out) { value, _, _ in !isPlaceholder(value) && !isCode(value) }
         out = replace(envKey, in: out, when: readsLikeKey)
         out = replace(named, in: out, when: readsLikeKey)
         for re in [quoted, line] { out = replace(re, in: out) { value, _, _ in readsLikePassword(value) } }
-        return replace(phrase, in: out) { value, _, _ in
-            has(#"^(?:[A-Z][a-z]+){4,}\d*$"#, value) && !has("Pass|Token|Secret|Login|Sign|Error|Invalid|Required|Field|Input|Label|Placeholder|Button|Screen|View|Page|Title|Text", value)
+        out = replace(wordAndNumber, in: out) { value, _, _ in value.count >= 8 && has(#"^(?:[A-Z][a-z]+)+\d{2,}$"#, value) }
+        for re in [phrase, secretPhrase] {
+            out = replace(re, in: out) { value, _, _ in
+                has(#"^(?:[A-Z][a-z]+){4,}\d*$"#, value) && !has("Pass|Token|Secret|Login|Sign|Error|Invalid|Required|Field|Input|Label|Placeholder|Button|Screen|View|Page|Title|Text", value)
+            }
         }
+        return out
     }
 
-    /// Only after a password's name: four words or more run together, the way passphrases are, and none of them a word
+    /// Fluffy2019, only for something that's called a password.
+    private static let wordAndNumber = rule(#"(pass(?:word|wd|phrase)\\?["']?\s*[:=]\s*)(\\?["'`]?)([A-Za-z]{2,200}\d{2,20})(?=\\?["'`]|[ \t]*(?:\r?\n|$))"#)
+
+    /// Only after the name of a password or a secret: four words or more run together, the way passphrases are, and none of them a word
     /// from a screen or a message.
     private static let phrase = rule(#"(pass(?:word|wd|phrase)\\?["']?\s*[:=]\s*)(\\?["'`]?)([A-Za-z]{12,200}\d*)(?=\\?["'`]|[ \t]*(?:\r?\n|$))"#)
+    private static let secretPhrase = rule(#"(secret\\?["']?\s*[:=]\s*)(\\?["'`])([A-Za-z]{12,200}\d*)(?=\\?["'`])"#)
 
     /// A password people make up: letters, digits and a sign. Not a pattern or a template (brackets), an address, a mail
     /// address, or a selector (#password2).
@@ -142,6 +153,8 @@ public enum SecretScrubber {
     /// name.name.name, or a path.
     private static func isCode(_ v: String) -> Bool { has(#"^[A-Za-z_][\w\-]*(?:[./][A-Za-z_][\w\-]*)+[./]?$"#, v) }
     private static func isPlaceholder(_ v: String) -> Bool { has(#"(?i)^(your|my|the|an?|some|example|change|replace|insert|x{3})[\-_.x]"#, v) }
+    /// What everyone writes in an example address, and what a program fills in.
+    private static func isExampleLogin(_ v: String) -> Bool { has(#"(?i)^(?:pass(?:word|wd)?|pw|postgres|mysql|root|admin|user|secret|token|test|example|change-?me|x+|\*+|\.+)$|[$<>{}]"#, v) }
     private static func has(_ pattern: String, _ v: String) -> Bool { v.range(of: pattern, options: .regularExpression) != nil }
 
     public static func containsSecret(_ text: String) -> Bool { scrub(text) != text }

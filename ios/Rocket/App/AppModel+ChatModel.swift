@@ -97,10 +97,19 @@ extension AppModel {
     func settleModel(_ slug: String, _ key: String) async {
         guard !demo, modelPick(slug, chat: key) == nil, !settledModels.contains(key), let repo = dataRepo,
               let reply = ChatModels.lastReply(threads[key] ?? []) else { return }
-        let ids = ([settings.builderModel].compactMap { $0 } + buildComputer.models.map(\.id))
         guard !buildComputer.models.isEmpty, let uses = try? await repo.uses(reply.createdAt, timeZone: settings.timeZone) else { return }
-        settledModels.insert(key)
-        guard modelPick(slug, chat: key) == nil, let wrote = ChatModels.wrote(reply, uses: uses), let id = ChatModels.find(wrote, in: ids) else { return }
+        guard modelPick(slug, chat: key) == nil, let wrote = ChatModels.wrote(reply, uses: uses) else { settledModels.insert(key); return }
+        let known = { ChatModels.find(wrote, in: [self.settings.builderModel].compactMap { $0 } + self.buildComputer.models.map(\.id)) }
+        var found = known()
+        if found == nil {
+            // The list on this phone can be from before that service was connected, or miss one that didn't answer: asked again.
+            await loadFly(quietly: true)
+            await buildComputer.loadModels(self)
+            found = known()
+        }
+        // Not listed though every service answered: it isn't offered any more. Otherwise the next time tells.
+        if found != nil || (flyProblem == nil && flyModelProblems.isEmpty && buildComputer.modelsProblem == nil) { settledModels.insert(key) }
+        guard modelPick(slug, chat: key) == nil, let id = found else { return }
         // The thinking level picked for the other model goes with that model.
         let same = Thinking.base(id) == settings.builderModel.map(Thinking.base)
         chatPicks[key] = ChatPick(model: Thinking.base(id), thinking: same ? thinkingLabel(slug, chat: key) : thinkingPicks[slug])
