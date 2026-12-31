@@ -931,6 +931,10 @@ final class BuildComputer {
         // The vault belongs to no app and no run: the whole of it, each time something changed.
         if obj["type"] as? String == "vault" {
             if let v = Vault(obj), v != vault { vault = v }
+            // A box was filled in just as its run ended.
+            if let g = obj["goOn"] as? [String: Any], let slug = g["slug"] as? String, let label = g["label"] as? String {
+                Task { await app.goOnWithVault(slug, chat: g["threadId"] as? String ?? slug, label: label) }
+            }
             return
         }
         guard let slug = obj["slug"] as? String, let jobId = obj["jobId"] as? String, let type = obj["type"] as? String else { return }

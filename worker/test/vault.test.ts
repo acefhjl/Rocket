@@ -149,6 +149,22 @@ describe('The vault: the AI asks, the box pops up in the chat, and it is kept', 
     expect((await t.call('POST', `/vault/asks/${id}`, { value: VALUE })).status).toBe(409)
   })
 
+  it('a box filled in after the AI read its last news, while the work is being saved, is not lost: the phone hears to go on', async () => {
+    const t = await start({ secretWaitMs: 60, model: () => scripted([() => ({ calls: [ask()] }), () => ({ calls: [bash('echo "go()" > bot.js')] }), () => ({ text: 'It waits for your Telegram bot token.' })]) })
+    // The repository takes a moment to store the new version.
+    const storing = path.join(t.root, 'storing')
+    fs.writeFileSync(path.join(t.root, 'me', 'rocket-p-demo.git', 'hooks', 'pre-receive'), `#!/bin/sh\ntouch ${storing}\nsleep 1\n`, { mode: 0o755 })
+    const q = await t.call('POST', '/quick-build', { slug: 'demo', message: 'connect my bot', ...money })
+    const id = (await box(t)).requestId
+    await until(() => fs.existsSync(storing), 'the save')
+    expect((await t.call('POST', `/vault/asks/${id}`, { value: VALUE })).body.running).toBe(true)
+    await t.waitFor(q.body.jobId)
+    const e = await until(() => t.events.find((x) => x.type === 'vault' && x.goOn), 'the word to go on')
+    expect(e.goOn).toEqual({ slug: 'demo', threadId: 'demo', label: 'Telegram bot token' })
+    expect(e.items).toHaveLength(1)
+    expect(t.events.indexOf(e)).toBeGreaterThan(t.events.findIndex((x) => x.type === 'done'))
+  })
+
   it('a message from the owner comes first, and a code that works one time is never kept', async () => {
     const got: string[] = []
     const t = await start({ model: () => scripted([

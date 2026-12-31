@@ -70,7 +70,8 @@ public struct SecretAsk: Equatable, Identifiable, Sendable {
     }
 
     /// What the owner tells the AI when nothing is running that would hear of it by itself.
-    public var goOn: String { "I saved this for you: \(label). Go on." }
+    public var goOn: String { Self.goOn(label) }
+    public static func goOn(_ label: String) -> String { "I saved this for you: \(label). Go on." }
     /// The line that stays in the chat once it's filled in.
     public var saved: String { once ? "Used once and not kept" : "Saved for next time" }
 }

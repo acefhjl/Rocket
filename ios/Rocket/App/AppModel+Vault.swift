@@ -38,12 +38,15 @@ extension AppModel {
             let running = r["running"] as? Bool ?? false
             boxClosed(ask, saved: true, running: running)
             // Nothing is running that would hear of it, so the owner's chat goes on by itself.
-            if !running {
-                let chat = chats(ask.slug).contains { $0.id == ask.threadId } ? ask.threadId : chatKey(ask.slug)
-                await sendChat(ask.goOn, slug: ask.slug, milestoneId: self.chat(ask.slug, chat)?.milestoneId, chat: chat)
-            }
+            if !running { await goOnWithVault(ask.slug, chat: ask.threadId, label: ask.label) }
             return nil
         } catch { return await whyNot(error) }
+    }
+
+    /// The chat that asked goes on with what was waiting; when it's gone, the open one does.
+    func goOnWithVault(_ slug: String, chat asked: String, label: String) async {
+        let key = chats(slug).contains { $0.id == asked } ? asked : chatKey(slug)
+        await sendChat(SecretAsk.goOn(label), slug: slug, milestoneId: chat(slug, key)?.milestoneId, chat: key)
     }
 
     /// "Not now": the box goes, and the AI does what works without it.

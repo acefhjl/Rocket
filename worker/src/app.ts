@@ -334,8 +334,8 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
   /** Runs that stand at a box right now, by the box. */
   const atBox = new Map<string, (a: 'saved' | 'no') => void>()
   /** What happened to a box after the AI went on, for it to read at its next step, by run. */
-  const boxNews = new Map<string, string[]>()
-  const takeBoxNews = (job: string) => { const n = boxNews.get(job) ?? []; boxNews.delete(job); return n }
+  const boxNews = new Map<string, { text: string; saved?: Ask }[]>()
+  const takeBoxNews = (job: string) => { const n = boxNews.get(job) ?? []; boxNews.delete(job); return n.map((x) => x.text) }
 
   /** The ask_secret tool: a box in the owner's chat, and the wait for it. */
   async function askSecret(input: Record<string, any>, job: RunningJob, threadId: string, emit: (e: object) => void): Promise<string> {
@@ -376,7 +376,7 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
       const run = [...jobs.values()].find((j) => j.slug === a.slug && j.status === 'running' && !j.stop && TELLS.has(j.kind) && j.kind !== 'publish' && j.kind !== 'plan' && j.kind !== 'spec')
       if (!run) continue
       heard = true
-      boxNews.set(run.id, [...(boxNews.get(run.id) ?? []), saved ? `Rocket: the owner has now filled in "${a.label}". Use ${asUsed(a)} in a command and go on with what waited for it.` : `Rocket: the owner tapped "Not now" for "${a.label}". Do what works without it, and say at the end what's missing.`])
+      boxNews.set(run.id, [...(boxNews.get(run.id) ?? []), { ...(saved ? { saved: a } : {}), text: saved ? `Rocket: the owner has now filled in "${a.label}". Use ${asUsed(a)} in a command and go on with what waited for it.` : `Rocket: the owner tapped "Not now" for "${a.label}". Do what works without it, and say at the end what's missing.` }])
     }
     showVault()
     return heard
@@ -1091,8 +1091,11 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
       } finally {
         stoppers.delete(id)
         commands.end(id)
+        // Filled in while it was writing its last words: nothing hears of it any more, so the phone goes on with a message.
+        const unheard = (boxNews.get(id) ?? []).find((n) => n.saved)?.saved
         boxNews.delete(id)
         if (vault.done(id)) showVault()
+        if (unheard && !job.stop) d.broadcast({ type: 'vault', ...vault.state(), goOn: { slug: unheard.slug, threadId: unheard.threadId, label: unheard.label } })
         titles.delete(id)
         opening.get(id)?.open()
         if (erased.has(slug)) kept.forget(slug)
