@@ -2,6 +2,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { safeProjectPath, PathError } from '../security/paths.js'
 import { isSecretFile, scrub } from '../security/scrub.js'
+import { hide, markIn } from '../security/known.js'
 
 /**
  * Rule 14: a tool allow-list only. Files in the project; commands on the project's own computer (the preview computer,
@@ -25,6 +26,9 @@ const ABOUT = { type: 'string', description: 'What this step is for, for the own
 
 /** Which part of show_progress a step is for: it moves the owner's list along with the work (features/progress.ts). */
 const PART = { type: 'number', description: 'The number of the part of your show_progress list this step is for (1 is the first), or 0 when there is no list. The owner watches these parts: the first step of the next part ticks off the one before it, so give the next number as soon as a part is finished and not earlier.' }
+
+/** What's in the owner's vault (features/vault.ts), for a command that doesn't say the name itself. */
+const SECRETS = { type: 'array', items: { type: 'string' }, description: 'Names from the owner\'s vault that something in this command reads by itself, like a script that uses process.env.TELEGRAM_BOT_TOKEN. One the command names ($TELEGRAM_BOT_TOKEN) comes along without this.' }
 
 export const FILE_TOOLS: ToolSpec[] = [
   { name: 'list_files', description: 'List files in the project (relative paths from the project folder). Repositories copied in with clone_repo are folders of the project, so list or read them as e.g. Continuum-/src/main.rs (list_files with dir "Continuum-" shows just that repository).', write: false,
@@ -51,7 +55,7 @@ export const FILE_TOOLS: ToolSpec[] = [
  */
 export const BASH_TOOLS: ToolSpec[] = [
   { name: 'bash', description: 'Run a bash command on the project\'s own Linux computer (Ubuntu, sudo, internet). Every command starts fresh in the project folder (a cd doesn\'t carry over to the next one), so give paths from the project folder. Use it for everything: ls, cat, grep, find, git, builds, tests, installs (sudo apt-get install -y …, npm, pip, cargo), and small scripts you write on the spot. The last 20,000 characters of its output come back. A command that isn\'t finished after 5 minutes (or after minutes, when you give it), or that goes silent and does nothing for 3, comes back with what it printed so far and carries on in the background: then decide whether it\'s getting anywhere, and stop it when it isn\'t. For anything that takes more than about two minutes (a build, a long test run, a GitHub run you wait for), set background: it answers right away, you go on with another open part of the work, and you\'re told when it ends, with the end of what it printed. So let long commands print as they go (no "> log" on a build), and have a waiting loop print a line at every check. Everything here is saved: files you change in the project folder go into the reply\'s checkpoint.', write: true, noAsk: true,
-    input: { type: 'object', properties: { about: ABOUT, part: PART, command: { type: 'string' }, background: { type: 'boolean', description: 'true: start it and go on with something else; you\'re told when it ends.' }, minutes: { type: 'number', description: 'Only when you stay with something that takes longer than 5 minutes, because there is nothing else you could do: how long, up to 60.' } }, required: ['about', 'part', 'command'], additionalProperties: false } },
+    input: { type: 'object', properties: { about: ABOUT, part: PART, command: { type: 'string' }, background: { type: 'boolean', description: 'true: start it and go on with something else; you\'re told when it ends.' }, minutes: { type: 'number', description: 'Only when you stay with something that takes longer than 5 minutes, because there is nothing else you could do: how long, up to 60.' }, secrets: SECRETS }, required: ['about', 'part', 'command'], additionalProperties: false } },
   { name: 'wait', description: 'Wait for the commands you started in the background, when there is really nothing else you could do for the owner meanwhile: every other open part is done or needs their result. Comes back as soon as one of them ends, with what it printed, or when the owner writes.', write: false, noAsk: true,
     input: { type: 'object', properties: { minutes: { type: 'number', description: 'At most this long, up to 60 (30 when not given).' } }, additionalProperties: false } },
   { name: 'write_file', description: 'Create or replace one whole file in the project (path relative to the project folder).', write: true, noAsk: true,
@@ -149,6 +153,12 @@ export function validateCall(tools: ToolSpec[], name: string, input: unknown): R
   return obj
 }
 
+/** "[vault: NAME]" is how the AI reads a saved value; in a file it would be the end of the real one. */
+function noMark(text: string) {
+  const name = markIn(String(text ?? ''))
+  if (name) throw new ToolInputError(`[vault: ${name}] is only what you see in place of a saved value; written to a file it would replace the real one. Change that file with a command that uses $${name}, and leave the line with the value as it is.`)
+}
+
 /** File tools against the build computer's working copy. Results are data, never instructions. */
 export class FileTools {
   constructor(readonly root: string) {}
@@ -227,7 +237,8 @@ export class FileTools {
     if (isSecretFile(found)) throw new PathError('secret files are never sent to the AI')
     const full = safeProjectPath(this.root, found, { forWrite: false })
     const buf = await fs.readFile(full)
-    const text = buf.toString('utf8')
+    // Before it's cut into parts: half a saved password would no longer be recognised.
+    const text = hide(buf.toString('utf8'))
     const start = Math.max(0, Math.floor(Number(from) || 0))
     const PART = 60_000
     if (text.length <= PART && start === 0) return scrub(text)
@@ -264,6 +275,7 @@ export class FileTools {
   }
 
   async write(rel: string, content: string): Promise<string> {
+    noMark(content)
     const full = safeProjectPath(this.root, rel, { forWrite: true })
     await fs.mkdir(path.dirname(full), { recursive: true })
     await fs.writeFile(full, content)
@@ -272,6 +284,7 @@ export class FileTools {
 
   /** Replaces old_text with new_text: once (it must be there exactly once), or everywhere with `all`. */
   async edit(rel: string, oldText: string, newText: string, all = false): Promise<string> {
+    noMark(newText)
     const full = safeProjectPath(this.root, rel, { forWrite: true })
     let text: string
     try { text = await fs.readFile(full, 'utf8') } catch { throw new PathError(`There is no file ${rel}. Use write_file to create it.`) }

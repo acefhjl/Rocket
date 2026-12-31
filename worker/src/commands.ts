@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import type { ChildProcess } from 'node:child_process'
 import { spawnBash } from './previewAgent.js'
+import { hide } from './security/known.js'
 
 /**
  * The AI's commands on Rocket's own computer. A command that finishes answers with its output. One that doesn't is
@@ -22,6 +23,8 @@ export interface RunOptions {
   about?: string
   /** The AI is told when a command that was handed back ends (a chat; not a sub-agent or a check of a plan's step). */
   tells?: boolean
+  /** Saved passwords and keys it uses, by name (features/vault.ts). */
+  vault?: Record<string, string>
 }
 
 interface Running { child: ChildProcess; pid: number; log?: fs.WriteStream; file?: string; about: string; started: number; /** The end of what it printed. */ tail: string; quietSince: number; background?: boolean; tells?: boolean }
@@ -48,7 +51,7 @@ export class Commands {
   }
 
   run(job: string, cmd: string, cwd: string, o: RunOptions = {}): Promise<string> {
-    const child = spawnBash(cmd, cwd)
+    const child = spawnBash(cmd, cwd, o.vault)
     const started = Date.now()
     const r: Running = { child, pid: child.pid ?? 0, about: o.about?.trim() || shortCommand(cmd), started, tail: '', quietSince: started, background: o.background, tells: o.tells || o.background }
     const asked = Number(o.minutes)
@@ -57,6 +60,8 @@ export class Commands {
     let quietSince = started
     let cpuThen = 0
     let printed = false
+    // Hidden before it's cut: half a password would no longer be recognised.
+    const end = (n: number) => hide(out).slice(-n)
     return new Promise((resolve) => {
       let answered = false
       const answer = (text: string) => {
@@ -66,7 +71,7 @@ export class Commands {
         resolve(text)
       }
       const keep = (b: Buffer) => {
-        if (r.file) { r.log?.write(b); r.tail = (r.tail + b.toString()).slice(-TOLD); r.quietSince = Date.now(); return }
+        if (r.file) { r.log?.write(hide(b.toString())); r.tail = hide(r.tail + b.toString()).slice(-TOLD); r.quietSince = Date.now(); return }
         if (answered) return
         out += b.toString()
         if (out.length > KEEP * 1.5) out = out.slice(-KEEP)
@@ -79,10 +84,10 @@ export class Commands {
 
       const toFile = () => {
         const file = r.file = path.join(this.o.logDir, `${job.replace(/[^A-Za-z0-9-]/g, '').slice(0, 12)}-${++this.n}.log`)
-        r.tail = out.slice(-TOLD)
+        r.tail = end(TOLD)
         try {
           fs.mkdirSync(this.o.logDir, { recursive: true })
-          fs.writeFileSync(file, out)
+          fs.writeFileSync(file, hide(out))
           r.log = fs.createWriteStream(file, { flags: 'a' })
           r.log.on('error', () => { /* a full disk: the command itself goes on */ })
         } catch { /* the same */ }
@@ -92,10 +97,10 @@ export class Commands {
 
       const handBack = (why: string) => {
         const file = toFile()
-        if (r.tells) return answer(`still running after ${ago(Date.now() - started)}\n${out.slice(-SHOW)}\n[${why} It carries on by itself, and everything it prints goes to ${file}. ` +
+        if (r.tells) return answer(`still running after ${ago(Date.now() - started)}\n${end(SHOW)}\n[${why} It carries on by itself, and everything it prints goes to ${file}. ` +
           `Work out whether it's getting anywhere (that file, ps, the files it makes). If it is, do another open part of the work meanwhile: you're told when it ends. With nothing else to do, use wait.\n` +
           `If it isn't, stop it with: kill -- -${r.pid}\nthen find out why before you start it again. It ends with your reply.]`)
-        answer(`still running after ${ago(Date.now() - started)}\n${out.slice(-SHOW)}\n[${why} It carries on by itself, and everything it prints goes to ${file}. ` +
+        answer(`still running after ${ago(Date.now() - started)}\n${end(SHOW)}\n[${why} It carries on by itself, and everything it prints goes to ${file}. ` +
           `Work out whether it's getting anywhere (that file, ps, the files it makes). If it is, do something useful meanwhile or wait for it with: tail --pid=${r.pid} -n 5 -f ${file}\n` +
           `If it isn't, stop it with: kill -- -${r.pid}\nthen find out why before you start it again. It ends with your reply.]`)
       }
@@ -105,9 +110,9 @@ export class Commands {
         // A mistake shows at once; everything else goes on by itself while the AI does something else.
         if (o.background && now - started >= this.o.startMs) {
           const file = toFile()
-          return answer(`started in the background (pid ${r.pid})\n${out.slice(-TOLD)}\n[Everything it prints goes to ${file}. Go on with other open parts of the work now: you're told when it ends. With nothing else left to do, use wait. Stop it with: kill -- -${r.pid}]`)
+          return answer(`started in the background (pid ${r.pid})\n${end(TOLD)}\n[Everything it prints goes to ${file}. Go on with other open parts of the work now: you're told when it ends. With nothing else left to do, use wait. Stop it with: kill -- -${r.pid}]`)
         }
-        if (o.signal?.aborted) { killGroup(r); return answer(`exit 137\n${out.slice(-SHOW)}\n[stopped by the owner]`) }
+        if (o.signal?.aborted) { killGroup(r); return answer(`exit 137\n${end(SHOW)}\n[stopped by the owner]`) }
         if (now - started >= this.o.graceMs && o.waiting?.()) return handBack('The owner has sent a message, so this came back early: read it below and answer it first.')
         if (now - quietSince >= this.o.quietMs) {
           const cpu = groupCpu(r.pid)
@@ -124,7 +129,7 @@ export class Commands {
         if (!answered || !r.tells || !this.left.get(job)?.has(r)) return
         this.ended.set(job, [...(this.ended.get(job) ?? []), `"${r.about}" ended after ${ago(Date.now() - started)}: exit ${code ?? 1}\n${r.tail}${r.file ? `\n(everything it printed: ${r.file})` : ''}`])
       }
-      child.on('close', (code) => { over(code); this.untrack(job, r); r.log?.end(); answer(`exit ${code ?? 1}\n${out.slice(-SHOW)}`) })
+      child.on('close', (code) => { over(code); this.untrack(job, r); r.log?.end(); answer(`exit ${code ?? 1}\n${end(SHOW)}`) })
       // Something it started (a server) still holds its output open: that isn't a reason to wait.
       child.on('exit', (code) => setTimeout(() => {
         if (answered) {
@@ -135,7 +140,7 @@ export class Commands {
         r.tells = false
         r.background = false
         this.track(job, r)
-        answer(`exit ${code ?? 1}\n${out.slice(-SHOW)}\n[something it started is still running; it ends with your reply, or stop it with: kill -- -${r.pid}]`)
+        answer(`exit ${code ?? 1}\n${end(SHOW)}\n[something it started is still running; it ends with your reply, or stop it with: kill -- -${r.pid}]`)
       }, Math.min(1500, this.o.tickMs * 2)))
     })
   }

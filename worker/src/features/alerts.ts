@@ -31,6 +31,10 @@ export const askAlert = (app: string, slug: string, requestId: string, action: s
   slug, tag: requestId, title: `${app} needs you`,
   body: deletesData ? `Rocket wants to ${action}. Deleting data can only be approved inside Rocket.` : `Rocket wants to ${action}. Open it to say yes or no.` })
 
+/** The AI asked for a password or key: only Rocket itself has the box for it. */
+export const secretAlert = (app: string, slug: string, id: string, label: string): Alert => ({
+  slug, tag: id, title: `${app} needs you`, body: `Rocket needs this from you: ${label}. Open the chat to add it safely.` })
+
 interface Phone { id: string; code: string; at: string; sub?: Subscription; /** Fingerprint of what only this phone's page was given when it was set up. */ mine?: string; /** What Apple said last time, when it wasn't yes. */ problem?: string }
 interface Stored { key?: { public: string; private: JsonWebKey }; phones: Phone[] }
 

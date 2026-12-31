@@ -1,3 +1,5 @@
+import { hide } from './known.js'
+
 /** Rule 1 and 16: remove anything that looks like a secret before saving or sending text. */
 const KEYS: RegExp[] = [
   /(?<![A-Za-z0-9])sk-ant-[A-Za-z0-9_-]{16,}/g,
@@ -80,7 +82,7 @@ function readsLikePassword(value: string, name: string): boolean {
 const GONE = '[secret removed]'
 
 export function scrub(text: string): string {
-  let out = text
+  let out = hide(text)
   for (const re of KEYS) out = out.replace(re, GONE)
   out = out.replace(AWS, `$1$2${GONE}`)
   out = out.replace(LOGIN, (m, scheme: string, user: string, value: string) => EXAMPLE_LOGIN.test(value) ? m : `${scheme}${user}${GONE}`)

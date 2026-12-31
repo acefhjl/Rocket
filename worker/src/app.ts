@@ -47,10 +47,12 @@ import { newMilestone } from './features/roadmap.js'
 import { parseHelpers, readHelpers, helpersFor, runHelpers, helperLine, type HelperRun } from './features/helpers.js'
 import { withBackup } from './ai/backup.js'
 import { SEARCH_MESSAGES_TOOL, searchMessages } from './features/oldMessages.js'
+import { ASK_SECRET_TOOL, LONGEST_VALUE, Vault, asUsed, cleanValue, type Ask } from './features/vault.js'
+import { hideAll, holds } from './security/known.js'
 import { PUBLISH_BASE, listedPublished, clearSite, writeAppFolder, writeSiteShell } from './features/publishSite.js'
 import { Windows } from './features/windows.js'
 import { KeptJobs } from './features/keptJobs.js'
-import { Alerts, askAlert, endAlert, type Alert } from './features/alerts.js'
+import { Alerts, askAlert, secretAlert, endAlert, type Alert } from './features/alerts.js'
 import { FINISH_SYSTEM, MOST_TIMES, endingOf, finishText, goOn, parseFinish, type Ending, type Finish } from './features/finish.js'
 import { drawPictures, needsPicture, PICTURE_ESTIMATE_USD, type DrawPicture } from './features/pictures.js'
 
@@ -186,6 +188,8 @@ export interface AppDeps {
   /** Reads a canvas file (a release asset) as text; undefined when it can't. */
   /** Runs the AI's commands on one machine; tests give one that looks sooner. */
   commands?: Commands
+  /** How long the AI waits at the box for a password or key before it goes on with something else. */
+  secretWaitMs?: number
   /** One machine (a Sprite): commands run here in the project folder and the AI gets the bash-first tools. */
   localCommands?: boolean
   /** Told when the first job starts and the last one ends (a Sprite holds itself awake meanwhile). */
@@ -201,7 +205,7 @@ export interface AppDeps {
 }
 
 /** What a job is waiting on (the phone's background check-in reads it to post "needs you"). */
-interface Waiting { requestId: string; actionHash: string; expiresAt: number; action: string; deletesData: boolean }
+interface Waiting { requestId: string; /** Not for a password or key: that one can't be answered with a yes. */ actionHash?: string; expiresAt: number; action: string; deletesData: boolean; secret?: boolean }
 /** One line of a reply's "Worked for" list: the model's thinking, a tool step, or a short note it wrote between steps. */
 export type JobStep = { kind: 'thought'; text: string } | { kind: 'tool'; name: string; ok: boolean; /** What it was for, in the owner's words. */ about?: string; target?: string; input?: string; output?: string } | { kind: 'note'; text: string }
 /** A file the AI sent the owner in the chat (kept on this computer under files/<id>/<name>). */
@@ -323,6 +327,60 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
   const approvals = new Map<string, ApprovalRequest & { resolve: (ok: boolean) => void }>()
   const phoneCalls = new Map<string, (a: PhoneAnswer) => void>()
   const stoppers = new Map<string, AbortController>()
+  // ---- The owner's vault (features/vault.ts) ----
+  const vault = new Vault(path.join(d.root, 'vault.json'), now)
+  /** Every phone that's listening shows the same boxes and the same list. */
+  const showVault = () => d.broadcast({ type: 'vault', ...vault.state() })
+  /** Runs that stand at a box right now, by the box. */
+  const atBox = new Map<string, (a: 'saved' | 'no') => void>()
+  /** What happened to a box after the AI went on, for it to read at its next step, by run. */
+  const boxNews = new Map<string, string[]>()
+  const takeBoxNews = (job: string) => { const n = boxNews.get(job) ?? []; boxNews.delete(job); return n }
+
+  /** The ask_secret tool: a box in the owner's chat, and the wait for it. */
+  async function askSecret(input: Record<string, any>, job: RunningJob, threadId: string, emit: (e: object) => void): Promise<string> {
+    const r = vault.ask(input, { slug: job.slug, threadId, job: job.id })
+    if ('have' in r) return r.have
+    const a = r.ask
+    showVault()
+    const wait = d.secretWaitMs ?? 10 * 60_000
+    job.waiting = { requestId: a.id, expiresAt: now() + wait, action: a.label, deletesData: false, secret: true }
+    emit({ type: 'needs_secret', requestId: a.id, label: a.label })
+    if (TELLS.has(job.kind)) tell(a.id, (app) => secretAlert(app, a.slug, a.id, a.label), a.slug, () => !!vault.find(a.id))
+    const stop = stoppers.get(job.id)?.signal
+    const answer = await new Promise<'saved' | 'no' | 'later' | 'wrote'>((resolve) => {
+      const over = (x: 'saved' | 'no' | 'later' | 'wrote') => { clearTimeout(timer); clearInterval(look); atBox.delete(a.id); resolve(x) }
+      const timer = setTimeout(() => over('later'), wait)
+      // A message of the owner's comes first: maybe they ask what it's for.
+      const look = setInterval(() => { if (job.inbox?.length) over('wrote') }, 300)
+      stop?.addEventListener('abort', () => over('later'), { once: true })
+      atBox.set(a.id, over)
+    })
+    if (job.waiting?.requestId === a.id) job.waiting = undefined
+    emit({ type: 'secret_answered', requestId: a.id })
+    const stays = 'The box stays in the chat, and you\'re told when it\'s filled in.'
+    switch (answer) {
+      case 'saved': return `The owner filled it in. Use ${asUsed(a)} in a command.${a.once ? ' It works one time, so use it right away; it isn\'t kept.' : ''}`
+      case 'no': return `The owner tapped "Not now" for ${a.label}. Don't ask for it again in this reply. Do everything that works without it, and say at the end what's missing.`
+      case 'wrote': return `The owner sent a message before filling it in: it's below, answer it first. ${stays}`
+      default: return `Not filled in yet: the owner may be away. ${stays} Do everything else that's open now. When nothing else is, end your reply and say in one sentence that it waits for this: ${a.label}.`
+    }
+  }
+
+  /** The owner answered a box. True when a run is going that hears of it; otherwise the phone sends a message to go on. */
+  function boxAnswered(over: Ask[], saved: boolean): boolean {
+    let heard = false
+    for (const a of over) {
+      const there = atBox.get(a.id)
+      if (there) { there(saved ? 'saved' : 'no'); heard = true; continue }
+      const run = [...jobs.values()].find((j) => j.slug === a.slug && j.status === 'running' && !j.stop && TELLS.has(j.kind) && j.kind !== 'publish' && j.kind !== 'plan' && j.kind !== 'spec')
+      if (!run) continue
+      heard = true
+      boxNews.set(run.id, [...(boxNews.get(run.id) ?? []), saved ? `Rocket: the owner has now filled in "${a.label}". Use ${asUsed(a)} in a command and go on with what waited for it.` : `Rocket: the owner tapped "Not now" for "${a.label}". Do what works without it, and say at the end what's missing.`])
+    }
+    showVault()
+    return heard
+  }
   /** Hands a tool call to the phone and waits for its answer (rule 73). */
   const askPhone = (tool: string, input: Record<string, any>, emit: (e: object) => void, waitMs = PHONE_TIMEOUT_MS) => new Promise<PhoneAnswer>((resolve) => {
     const requestId = randomUUID()
@@ -718,8 +776,11 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
       if (typeof page === 'string') return page
       return pageAnswer(page, c.url)
     }))
+    // Where its commands run on this computer it can ask the owner for a password or key; a plan needs none.
+    const secrets = !!d.localCommands && !!job && !!emit && !b.planOnly && job.kind !== 'plan'
+    if (secrets) handlers.set(ASK_SECRET_TOOL.name, (input) => askSecret(input, job!, b.threadId && ID.test(b.threadId) ? b.threadId : slug, emit!))
     // Always offered (looking something up is never filtered out by the tool shortlist).
-    const chosen = [...relevantTools(tools, request), ...WEB_TOOLS]
+    const chosen = [...relevantTools(tools, request), ...WEB_TOOLS, ...(secrets ? [ASK_SECRET_TOOL] : [])]
     const picked = b.skill ? skills.find((s) => s.meta.name === b.skill) : undefined
     const kinds = await projectKinds(projectDir(slug))
     const extraProtected = [
@@ -728,6 +789,7 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
       skillsPrompt(skillsForWork(skills, kinds)) ?? '',
       picked ? `The owner picked the skill "${picked.meta.name}" for this message:\n${openSkill(skills, picked.meta.name)}` : '',
       migrationPrompt(sb.schema ?? null) ?? '',
+      secrets ? vault.prompt(slug) : '',
       kinds.iphone && !kinds.web ? '' : previewPrompt(slug),
       iphonePrompt(kinds, await sourcesOf(projectDir(slug)), remote),
       d.connectors ? await d.connectors().then((c) => connectorsPrompt(c.connected, d.gatewayRoot ?? 'https://api.sprites.dev/v1/gateway') ?? '').catch(() => '') : '',
@@ -952,6 +1014,7 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
     const onEvent: EventSink = Object.assign((e: HarnessEvent) => {
       if (job.stop) throw new Error('stopped by owner')
       if (isQuiet(e)) return
+      e = hideAll(e)
       if (e.type === 'tool.start') {
         if (e.name === 'wait') e = { ...e, about: `Waiting for ${commands.going(id).map((g) => `“${g.about}”`).join(' and ') || 'nothing'}`.slice(0, 200) }
         // It went on to the next part of the work: the owner's list moves before the step does.
@@ -1002,7 +1065,7 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
         if (job.stop) throw new Error('stopped by owner') // stopped while it waited in the queue
         // The phone writes to rocket-data itself (steps added by hand on the Plan tab): start from the newest copy.
         if (data) await Promise.race([data.refresh(), new Promise((r) => setTimeout(r, 15_000).unref())])
-        const out = await work({ job, emit, approve, onEvent, onLedger })
+        const out = hideAll(await work({ job, emit, approve, onEvent, onLedger }))
         if (data) await data.save(`rocket: ${kind} ${slug}`, { force: true }).catch(() => undefined)
         // The job itself is done; how the run ended (paused at a limit, out of turns…) rides as `result`, so GET /jobs/:id reads as finished.
         // Read back by GET /jobs/:id when the phone missed the end (it shows the reply's "Worked for" list too).
@@ -1028,6 +1091,8 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
       } finally {
         stoppers.delete(id)
         commands.end(id)
+        boxNews.delete(id)
+        if (vault.done(id)) showVault()
         titles.delete(id)
         opening.get(id)?.open()
         if (erased.has(slug)) kept.forget(slug)
@@ -1076,6 +1141,8 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
     await fs.rm(projectDir(slug), { recursive: true, force: true })
     for (const j of mine) jobs.delete(j.id)
     kept.forget(slug)
+    vault.forget(slug)
+    showVault()
     owners.delete(slug)
     await saveOwners()
     if (data) await data.refresh()
@@ -1149,10 +1216,10 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
    * `dir`: the project folder the command's file changes are saved into (they go in the reply's commit).
    * `chat`: the reply that runs it; a command that takes long comes back to the AI, for its Stop button and for the owner's messages too.
    */
-  const runCommandFor = (slug: string, emit?: (e: object) => void, dir?: string, chat?: { job: RunningJob; signal?: AbortSignal }) => async (cmd: string, o: { minutes?: number; helper?: boolean; background?: boolean; about?: string } = {}) => {
+  const runCommandFor = (slug: string, emit?: (e: object) => void, dir?: string, chat?: { job: RunningJob; signal?: AbortSignal }) => async (cmd: string, o: { minutes?: number; helper?: boolean; background?: boolean; about?: string; secrets?: unknown } = {}) => {
     // One machine (a Sprite): the command runs right here, in the project folder, so its changes are already saved.
-    if (d.localCommands && chat) return commands.run(chat.job.id, cmd, projectDir(slug), { minutes: o.minutes, background: o.background, about: o.about, tells: !o.helper, signal: chat.signal, waiting: o.helper ? undefined : () => !!chat.job.inbox?.length })
-    if (d.localCommands) { const r = await shell(cmd, projectDir(slug)); return `exit ${r.code}\n${r.output}` }
+    if (d.localCommands && chat) return commands.run(chat.job.id, cmd, projectDir(slug), { minutes: o.minutes, background: o.background, about: o.about, vault: vault.env(cmd, o.secrets, chat.job.id), tells: !o.helper, signal: chat.signal, waiting: o.helper ? undefined : () => !!chat.job.inbox?.length })
+    if (d.localCommands) { const r = await shell(cmd, projectDir(slug), undefined, vault.env(cmd, undefined)); return `exit ${r.code}\n${r.output}` }
     if (!d.previews) return "The project's computer isn't set up (Rocket needs the E2B sandboxes key in Settings → Keys), so the command couldn't run."
     try { await syncForCommand(slug, emit) } catch (e: any) {
       const why = e instanceof NeedsNetwork ? 'Rocket on the phone has to connect it first; keep Rocket open and try the command again.' : String(e?.message ?? e).slice(0, 300)
@@ -1292,14 +1359,15 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
       if (!raw) return undefined
       const w = JSON.parse(raw) as { owners: string[]; history: HMessage[]; compacted?: boolean }
       if (!Array.isArray(w.history) || !w.history.length || !Array.isArray(w.owners)) return undefined
-      return continued(w.history, w.owners, phone, !!w.compacted)
+      // Both without what's in the vault, or a password the owner once typed would make it look like another chat.
+      return continued(hideAll(w.history), hideAll(w.owners), hideAll(phone), !!w.compacted)
     } catch { return undefined }
   }
   /** `share`: also into rocket-data, with the job's commit. */
   async function saveWork(key: string, owners: string[], history: HMessage[], share = true, compacted = false) {
     // Photos stay in the project (.rocket/attachments); the saved history keeps a note instead of the picture.
     const slim = history.map((m) => (m.role === 'user' && m.images?.length ? { ...m, images: undefined, text: `${m.text}\n(${m.images.length} photo${m.images.length > 1 ? 's were' : ' was'} attached here)` } : m))
-    const json = JSON.stringify({ owners, history: slim, ...(compacted ? { compacted } : {}) })
+    const json = JSON.stringify(hideAll({ owners, history: slim, ...(compacted ? { compacted } : {}) }))
     await fs.mkdir(path.dirname(workFile(key)), { recursive: true })
     await fs.writeFile(workFile(key), json, { mode: 0o600 })
     if (!share) return
@@ -1376,7 +1444,7 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
         const steps = c.job.quiet ?? 0
         const nudge = steps && steps !== nudged && !b.planOnly ? progressNudge(c.job.progress, steps, nudged < steps ? nudged : 0) : undefined
         nudged = steps
-        return [...commands.news(c.job.id).map((t) => `Rocket: a command you started ended.\n${asData('background-command', t)}`), ...(nudge ? [nudge] : [])]
+        return [...takeBoxNews(c.job.id), ...commands.news(c.job.id).map((t) => `Rocket: a command you started ended.\n${asData('background-command', t)}`), ...(nudge ? [nudge] : [])]
       },
       onHistory: (h) => { live = h }, bashTools: !!d.localCommands, onEvent: c.onEvent,
       onLedger: async (e) => {
@@ -1474,6 +1542,8 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
         for (const sub of [...mine, ...halves]) await fs.rm(path.join(d.root, sub), { recursive: true, force: true })
         await fs.rm(ownersFile, { force: true })
         await fs.rm(storageFile, { force: true })
+        vault.wipe()
+        showVault()
         alerts?.forget()
         owners.clear()
         jobs.clear()
@@ -1683,6 +1753,17 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
             } catch (e) {
               if (s === slug) throw e
             }
+          }
+          // A key from the vault inside a page is a key everyone can copy: only with the owner's yes, once for each app.
+          for (const [s, out] of Object.entries(built)) {
+            const inside = [...new Set(out.files.flatMap((f) => holds(Buffer.from(f.b64, 'base64').toString('utf8'))))].filter((n) => !vault.shownIn(n, s))
+            if (!inside.length) continue
+            // Another app, only rebuilt along the way: it stays as it's published now.
+            if (s !== slug) { delete built[s]; continue }
+            const what = inside.map((n) => `“${vault.labelOf(n)}”`).join(' and ')
+            const yes = await c.approve({ name: 'publish_this_app', input: { command: `with ${what} from your vault inside it, where every visitor could copy it` } })
+            if (yes !== true) throw new Error(`${what} from your vault is written inside this app, where every visitor could copy it. It wasn't published. Ask Rocket to keep it out of the page.`)
+            for (const n of inside) vault.show(n, s)
           }
           // Keep already-published folders we couldn't rebuild, then replace the site.
           const keep: Record<string, string> = {}
@@ -2072,7 +2153,7 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
           const r = await runQuickChecklist({
             projectDir: dir, rules: await fs.readFile(path.join(dir, '.rocket', 'rules.md'), 'utf8').catch(() => ''), projectNotes: '',
             model, cheap, budget: await budgetFor(b), askFirst: !!b.askFirst, allowFileProtocol: d.allowFileProtocol,
-            approve: c.approve, runCommand: planCommand(b.slug, before, c), inbox: () => (c.job.inbox ?? []).splice(0),
+            approve: c.approve, runCommand: planCommand(b.slug, before, c), inbox: () => (c.job.inbox ?? []).splice(0), news: () => takeBoxNews(c.job.id),
             onEvent: c.onEvent, onLedger: c.onLedger, milestone: ms, autoRun: b.autoRun ?? !b.askFirst, shouldStop: () => !!c.job.stop,
             extraProtected: ctx.extraProtected, extraTools: ctx.extraTools, extraExecute: ctx.extraExecute, mustAsk: ctx.mustAsk,
           })
@@ -2195,7 +2276,7 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
           const input = {
             projectDir: dir, rules: await fs.readFile(path.join(dir, '.rocket', 'rules.md'), 'utf8').catch(() => ''), projectNotes: '',
             model, cheap, budget: await budgetFor(b, limit), askFirst: !b.autoRun, allowFileProtocol: d.allowFileProtocol,
-            approve: c.approve, runCommand: planCommand(b.slug, before, c), inbox: () => (c.job.inbox ?? []).splice(0),
+            approve: c.approve, runCommand: planCommand(b.slug, before, c), inbox: () => (c.job.inbox ?? []).splice(0), news: () => takeBoxNews(c.job.id),
             onEvent: c.onEvent, onLedger: c.onLedger, milestone: ms, slug: ms.spec_slug!, autoRun: !!b.autoRun,
             extraProtected: ctx.extraProtected, extraTools: ctx.extraTools, extraExecute: ctx.extraExecute, mustAsk: ctx.mustAsk,
           }
@@ -2390,6 +2471,39 @@ export function createApp(d: AppDeps): Handlers & Required<Pick<Handlers, 'file'
         const j = jobs.get(m[1]) ?? kept.read(m[1])
         if (j?.progress && j.status === 'running') return { status: 200, body: { ...j, progress: { ...j.progress, parts: whileWorking(j.progress.parts) } } }
         return j ? { status: 200, body: j } : { status: 404, body: { error: 'no such job' } }
+      }
+      // ---- The owner's vault: names go out, values only come in ----
+      if (p === '/vault' || p.startsWith('/vault/')) {
+        if (!d.localCommands) return { status: 503, body: { error: 'The vault needs Rocket\'s computer on Fly.io.' } }
+        if (method === 'GET' && p === '/vault') return { status: 200, body: vault.state() }
+        const value = cleanValue(b.value)
+        const user = typeof b.user === 'string' ? b.user.trim().slice(0, 200) : ''
+        const tooLong = value.length > LONGEST_VALUE
+        const bad = { status: 400, body: { error: tooLong ? 'That\'s too long for the vault.' : 'There\'s nothing in the box yet.' } }
+        const done = (problem?: string) => { if (problem) return { status: 400, body: { error: problem } }; showVault(); return { status: 200, body: { ok: true } } }
+        m = p.match(/^\/vault\/asks\/([0-9a-f-]{36})$/)
+        if (method === 'POST' && m) {
+          const a = vault.find(m[1])
+          if (!a) { showVault(); return { status: 409, body: { error: 'Rocket doesn\'t need this any more.' } } }
+          told.add(a.id)
+          if (b.skip === true) { vault.close(a.id); return { status: 200, body: { ok: true, running: boxAnswered([a], false) } } }
+          if (!value || tooLong || (a.kind === 'login' && !user)) return bad
+          const run = a.once ? jobs.get(a.job ?? '') : undefined
+          const over = vault.fill(a, value, user, run?.id)
+          return { status: 200, body: { ok: true, running: boxAnswered(over, true) } }
+        }
+        if (method === 'POST' && p === '/vault/items') {
+          if (!value || tooLong || !String(b.label ?? '').trim()) return bad
+          return done(vault.add({ label: b.label, value, login: b.login === true, user, site: typeof b.site === 'string' ? b.site : undefined }))
+        }
+        m = p.match(/^\/vault\/items\/([A-Z][A-Z0-9_]{1,63})$/)
+        if (m && !vault.has(m[1])) { showVault(); return { status: 404, body: { error: 'That isn\'t in the vault any more.' } } }
+        if (method === 'PUT' && m) {
+          if (!value || tooLong) return bad
+          return done(vault.put({ name: m[1], value, user }))
+        }
+        if (method === 'DELETE' && m) { vault.remove(m[1]); return done() }
+        return { status: 404, body: { error: 'no such endpoint' } }
       }
       // The phone showed the owner how a run ended, or a question it has: no alert needed for that.
       m = p.match(/^\/told\/([0-9a-f-]{36})$/)

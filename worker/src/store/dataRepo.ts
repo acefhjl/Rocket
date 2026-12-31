@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { git, cloneWithRetry } from '../git.js'
+import { hideAll } from '../security/known.js'
 import { scrubAll } from '../security/scrub.js'
 import { WriteQueue } from './writeQueue.js'
 import { applyRoadmapOps, type RoadmapOp } from '../features/roadmap.js'
@@ -113,6 +114,8 @@ export class DataRepo {
   }
 
   private async applyToDisk(op: Op) {
+    // Whatever it is, a value from the owner's vault never goes to GitHub with it.
+    if (op.kind !== 'write_bytes') op = hideAll(op)
     if (await this.touchesDeleted(op)) return
     // A chat list written from an older copy never lists a deleted chat again.
     if (op.kind === 'write_json' && /^projects\/[^/]+\/chats\.json$/.test(op.file)) {

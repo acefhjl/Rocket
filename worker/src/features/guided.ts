@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { stageAll, staged } from '../security/stage.js'
 import { git } from '../git.js'
 import { quickBuild, type QuickBuildInput } from '../runner.js'
 import { runTurn, type HarnessEvent, type ModelClient } from '../ai/harness.js'
@@ -155,8 +156,8 @@ export async function startSpec(projectDir: string, slug: string, kind: 'feature
 
 export async function commitAll(dir: string, subject: string, milestoneId?: string, allowFileProtocol?: boolean): Promise<string | undefined> {
   const g = (a: string[]) => git(dir, a, { allowFileProtocol })
-  await g(['add', '-A'])
-  if (!(await g(['status', '--porcelain']))) return undefined
+  await stageAll(dir, g)
+  if (!(await staged(g))) return undefined
   await g(['commit', '-q', '-m', `${subject}${milestoneId ? `\n\nMilestone: ${milestoneId}` : ''}`])
   return g(['rev-parse', 'HEAD'])
 }
