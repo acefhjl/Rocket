@@ -95,6 +95,12 @@ final class ScreenshotTests: XCTestCase {
         ("97-newer-version", ["-screen", "workspace-newer"]),
         ("98-plan-running", ["-screen", "roadmap-running"]),
         ("99-settings-newer", ["-screen", "settings-newer"]),
+        ("08-secret-box", ["-screen", "workspace-secret"]),
+        ("13-secret-login", ["-screen", "workspace-secret-login"]),
+        ("27-secret-saved", ["-screen", "workspace-secret-saved"]),
+        ("57-vault", ["-screen", "settings-vault"]),
+        ("78-vault-item", ["-screen", "settings-vault-item"]),
+        ("79-secret-large-text", ["-screen", "workspace-secret", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]),
         ("59-chat-stopped", ["-screen", "workspace-stopped"]),
         ("73-chat-large-text", ["-screen", "workspace", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]),
     ]
@@ -189,6 +195,70 @@ final class ScreenshotTests: XCTestCase {
         XCTAssertTrue(app.buttons["carryOnReply"].firstMatch.exists)
         app.buttons["1 more on the Canvas"].firstMatch.tap()
         XCTAssertTrue(app.textFields["Search the Canvas"].firstMatch.waitForExistence(timeout: 5))
+    }
+
+    /// Rocket needs a key: a box pops up in the chat, what's put in it is saved, and the Vault page has it by name. The value
+    /// itself is nowhere on screen.
+    func testTheBoxInTheChatFillsTheVault() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo", "-appearance", "dark", "-screen", "workspace-secret"]
+        app.launch()
+        let field = app.secureTextFields["secretValue"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 20), "On screen: \(app.staticTexts.allElementsBoundByIndex.map(\.label))")
+        XCTAssertTrue(app.staticTexts["Telegram bot token"].firstMatch.exists)
+        XCTAssertTrue(app.staticTexts["Waiting for your answer"].firstMatch.exists)
+        let save = app.buttons["saveSecret"].firstMatch
+        XCTAssertFalse(save.isEnabled, "There's nothing in the box yet")
+        XCTAssertTrue(save.isHittable, "The whole box is in view, above the message box")
+        field.tap()
+        field.typeText("made-up-value-123")
+        XCTAssertTrue(save.isEnabled)
+        sleep(1)
+        XCTAssertTrue(save.isHittable, "The button is out of sight while you type")
+        save.tap()
+        let given = app.descendants(matching: .any)["secretGiven"].firstMatch
+        XCTAssertTrue(given.waitForExistence(timeout: 5))
+        XCTAssertTrue(given.label.contains("Saved for next time"), given.label)
+        XCTAssertFalse(field.exists)
+        XCTAssertFalse(app.staticTexts["Waiting for your answer"].exists)
+        XCTAssertEqual(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'made-up-value' OR value CONTAINS 'made-up-value'")).count, 0)
+    }
+
+    /// "Not now" takes the box away, and nothing is saved.
+    func testABoxCanWait() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo", "-appearance", "dark", "-screen", "workspace-secret-login"]
+        app.launch()
+        XCTAssertTrue(app.textFields["secretUser"].firstMatch.waitForExistence(timeout: 20))
+        XCTAssertTrue(app.staticTexts["The one in your vault was refused."].firstMatch.exists)
+        app.buttons["notNowSecret"].firstMatch.tap()
+        XCTAssertTrue(app.textFields["secretUser"].firstMatch.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["saveSecret"].exists)
+    }
+
+    /// The Vault page: groups with counts, search, and an entry that can be deleted.
+    func testTheVaultPage() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo", "-appearance", "dark", "-screen", "settings-vault"]
+        app.launch()
+        let rows = app.buttons.matching(identifier: "vaultItem")
+        XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 20))
+        XCTAssertEqual(rows.count, 5)
+        app.buttons["Logins 2"].firstMatch.tap()
+        XCTAssertTrue(rows.element(boundBy: 2).waitForNonExistence(timeout: 5))
+        XCTAssertEqual(rows.count, 2)
+        app.buttons["All 5"].firstMatch.tap()
+        let search = app.textFields["Search the vault"].firstMatch
+        search.tap()
+        search.typeText("weather")
+        XCTAssertTrue(rows.element(boundBy: 1).waitForNonExistence(timeout: 5))
+        XCTAssertTrue(rows.firstMatch.label.contains("WEATHER_API_KEY"), rows.firstMatch.label)
+        rows.firstMatch.tap()
+        XCTAssertTrue(app.secureTextFields["secretValue"].firstMatch.waitForExistence(timeout: 5))
+        app.buttons["deleteSecret"].firstMatch.tap()
+        app.alerts.buttons["Delete"].firstMatch.tap()
+        XCTAssertTrue(app.secureTextFields["secretValue"].firstMatch.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["All 4"].firstMatch.waitForExistence(timeout: 5))
     }
 
     /// While it works the chat says where it is: what it's on, the step it's in, how many parts are done. The steps are one

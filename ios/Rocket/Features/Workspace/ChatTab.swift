@@ -31,6 +31,8 @@ struct ChatTab: View {
     @State private var nearBottom = true
     @State private var showScrollDown = false
     @State private var userScrolling = false
+    /// The box for a password or key that's being typed in.
+    @State private var typingIn: String?
     /// Sending while a run is going: Steer, Queue or Stop & send.
     @State private var choosingSend = LaunchOptions.screen == "workspace-steer"
 
@@ -73,6 +75,23 @@ struct ChatTab: View {
                     // A new message scrolls into view only if the owner was already at the bottom and isn't scrolling.
                     guard new > old, nearBottom, !userScrolling else { return }
                     withAnimation(.smooth) { proxy.scrollTo("chatBottom", anchor: .bottom) }
+                }
+                .onChange(of: typingIn) { _, ask in
+                    guard let ask else { return }
+                    typingIn = nil
+                    Task {
+                        // The keyboard is on its way up.
+                        try? await Task.sleep(for: .seconds(0.4))
+                        withAnimation(.smooth) { proxy.scrollTo(SecretBoxes.mark(ask), anchor: .bottom) }
+                    }
+                }
+                .onChange(of: model.secretAsks(slug).count) { old, new in
+                    // A box popped up: it's what the work waits for, so it comes into view.
+                    guard new > old, !userScrolling else { return }
+                    Task {
+                        try? await Task.sleep(for: .seconds(0.1))
+                        withAnimation(.smooth) { proxy.scrollTo("chatBottom", anchor: .bottom) }
+                    }
                 }
                 .overlay(alignment: .bottom) {
                     // Animated on its own: an animation on the whole ScrollView also moved the messages.
@@ -187,6 +206,7 @@ struct ChatTab: View {
                         .id(m.id)
                 }
                 if !idle { WorkingCard(slug: slug) }
+                SecretBoxes(slug: slug) { typingIn = $0 }
                 if !model.buildComputer.isReady { BuildComputerCard().padding(.top, 14) }
                 Color.clear.frame(height: 1).id("chatBottom")
             }
@@ -726,6 +746,7 @@ struct WorkingCard: View {
         let bc = model.buildComputer
         let job = bc.runningJob[slug]
         let asks = model.openQuestions(slug).suffix(2)
+        let waits = !asks.isEmpty || model.waitsForSecret(slug)
         VStack(alignment: .leading, spacing: 8) {
             ForEach(answers, id: \.id) { a in
                 VStack(alignment: .leading, spacing: 2) {
@@ -738,12 +759,12 @@ struct WorkingCard: View {
             }
             TimelineView(.periodic(from: .now, by: 1)) { ctx in
                 let secs = job.flatMap { bc.jobStarted[$0] }.map { " " + StepLines.duration(Int(max(0, ctx.date.timeIntervalSince($0)))) } ?? ""
-                StatusLine(ic: "chat", title: model.workTitle(slug) ?? "Your request", word: asks.isEmpty ? model.state(of: slug).word + secs : "Needs you",
-                           pulse: asks.isEmpty ? .busy : .need)
+                StatusLine(ic: "chat", title: model.workTitle(slug) ?? "Your request", word: waits ? "Needs you" : model.state(of: slug).word + secs,
+                           pulse: waits ? .need : .busy)
             }
             .frame(minHeight: 28)
             .padding(.leading, 12).padding(.trailing, 6).padding(.top, 14)
-            if let job, let run = bc.runs[job] { RunCard(run: run, asking: !asks.isEmpty) }
+            if let job, let run = bc.runs[job] { RunCard(run: run, asking: waits) }
             ForEach(Array(asks)) { ev in
                 QuestionCard(question: ev.text, options: [("Go ahead", "Rocket carries on with it."), ("Not now", "Rocket skips it and does the rest.")]) { i in
                     withAnimation(.smooth) { answers.append((ev.id, ev.text, i == 0 ? "Go ahead" : "Not now")) }

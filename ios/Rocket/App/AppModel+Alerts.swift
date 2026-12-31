@@ -50,6 +50,14 @@ extension AppModel {
         }
     }
 
+    /// "Needs you" for a password or key: it only opens Rocket, where the box is.
+    func askForSecretIfAway(slug: String, requestId: String, label: String) {
+        guard !demo, notified.insert("ask-\(requestId)").inserted else { return }
+        guard away else { Task { await self.told(requestId) }; return }
+        let plan = AlertPlan.needsSecret(project: projectName(slug), slug: slug, requestId: requestId, label: label)
+        Task { if await Notifier.shared.post(plan, category: "needs_you_in_app") { await self.told(requestId) } }
+    }
+
     /// Approve / Not now from the Lock Screen (Face ID already asked by iOS). Retries once, then always says what happened.
     func answerFromLockScreen(slug: String, requestId: String, actionHash: String, approve: Bool) async {
         let body: [String: Any] = ["approve": approve, "actionHash": actionHash, "fromLockScreen": true]
@@ -71,6 +79,7 @@ extension AppModel {
             // The run stays marked until Rocket is open again, when catch-up puts its reply in the chat.
             case .ended(let end): tell(slug: slug, job: job, end)
             case .waiting(let rid, let hash, let action, let deletes): askIfAway(slug: slug, requestId: rid, actionHash: hash, action: action, deletesData: deletes)
+            case .needsSecret(let rid, let label): askForSecretIfAway(slug: slug, requestId: rid, label: label)
             case .running, .gone: break
             }
         }

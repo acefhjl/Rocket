@@ -37,6 +37,11 @@ public struct AlertPlan: Equatable, Sendable {
                   : "Rocket wants to \(action). Approve or not now.", thread: slug, id: "ask-\(requestId)")
     }
 
+    /// It asked for a password or key. Only the chat has the box for it (the same words as secretAlert in alerts.ts).
+    public static func needsSecret(project: String, slug: String, requestId: String, label: String) -> AlertPlan {
+        AlertPlan(kind: .needsYou, title: "\(project) needs you", body: "Rocket needs this from you: \(label). Open the chat to add it safely.", thread: slug, id: "ask-\(requestId)")
+    }
+
     public static func approvedFollowUp(project: String, slug: String, requestId: String, ok: Bool, approved: Bool) -> AlertPlan {
         let body = ok ? (approved ? "Approved, building again." : "Not now. Rocket skipped that and carries on.")
                       : "Couldn't reach your build computer: open Rocket to approve."
@@ -90,11 +95,16 @@ public enum CertificateWarning {
 /// What the background check-in found for one running job (GET /jobs/:id).
 public enum CheckIn: Equatable, Sendable {
     case running, ended(RunEnd), waiting(requestId: String, actionHash: String, action: String, deletesData: Bool), gone
+    /// It waits at a box for a password or key.
+    case needsSecret(requestId: String, label: String)
 
     public static func read(_ job: [String: Any]?) -> CheckIn {
         guard let job else { return .gone }
         if let w = job["waiting"] as? [String: Any], let r = w["requestId"] as? String, let h = w["actionHash"] as? String {
             return .waiting(requestId: r, actionHash: h, action: w["action"] as? String ?? "make a change", deletesData: w["deletesData"] as? Bool ?? false)
+        }
+        if let w = job["waiting"] as? [String: Any], w["secret"] as? Bool == true, let r = w["requestId"] as? String {
+            return .needsSecret(requestId: r, label: w["action"] as? String ?? "a password or key")
         }
         switch job["status"] as? String {
         case "done", "failed":

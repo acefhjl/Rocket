@@ -154,6 +154,37 @@ extension AppModel {
             for i in [2, 3, 4] { roadmaps["club-scores"]?.milestones[i].status = .inProgress }
             roadmaps["club-scores"]?.milestones[4].title = "League table"
         }
+        // The vault, and a box in the chat: Rocket needs something and waits for it.
+        buildComputer.vault = Vault(items: DemoData.vault)
+        if ["workspace-secret", "workspace-secret-saved"].contains(LaunchOptions.screen ?? "") {
+            let ask = SecretAsk(id: "demo-ask", slug: "club-scores", threadId: "club-scores", name: "TELEGRAM_BOT_TOKEN", label: "Telegram bot token",
+                                why: "So the bot can post each result in your group.", page: URL(string: "https://t.me/BotFather"))
+            let given = LaunchOptions.screen == "workspace-secret-saved"
+            demoRun("Post results to Telegram", minutes: 3, now: given ? "Sending a test message to your group" : "Needs this from you: Telegram bot token", for: 12, steps: Array(DemoData.steps.prefix(3)),
+                    progress: RunProgress(now: "Connecting the bot", parts: [RunPart("Write the message for a result", .done), RunPart("Connect the bot", .doing), RunPart("Send one to try it")]))
+            UserDefaults.standard.set("", forKey: "stepsOpen")
+            threads["club-scores"]! += [ChatMessage(threadId: "club-scores", parentId: nil, role: .owner, provenance: .owner, text: "Post every result in our Telegram group")]
+            if given {
+                buildComputer.secretAnswers = [SecretAnswer(id: ask.id, slug: ask.slug, label: ask.label, words: ask.saved, saved: true)]
+            } else {
+                buildComputer.vault.items.removeAll { $0.name == ask.name }
+                buildComputer.vault.asks = [ask]
+                var ev = WorkerEvent(type: "needs_secret", text: "", jobId: "demo-job")
+                ev.requestId = ask.id
+                buildComputer.events["club-scores"] = [ev]
+            }
+        }
+        // The run is long over, and its box still waits: a sign-in, whose saved one was refused.
+        if LaunchOptions.screen == "workspace-secret-login" {
+            buildComputer.vault.asks = [SecretAsk(id: "demo-login", slug: "club-scores", threadId: "club-scores", name: "LEAGUE", label: "League website sign-in", kind: .login,
+                                                  why: "To read this season’s fixtures.", site: "fixtures.example", again: true)]
+            threads["club-scores"]! += [
+                ChatMessage(threadId: "club-scores", parentId: nil, role: .owner, provenance: .owner, text: "Fill in the fixtures from the league’s website"),
+                ChatMessage(threadId: "club-scores", parentId: nil, role: .assistant, provenance: .agent,
+                            text: "The fixtures page is ready. The league’s website didn’t take the sign-in I have, so it waits for a new one: League website sign-in.",
+                            workedMs: 640_000, title: "Fill in the fixtures", ending: "needs_owner"),
+            ]
+        }
         // A message with a photo that Rocket is working on: it can be edited meanwhile.
         if ["workspace-edit", "workspace-editing"].contains(LaunchOptions.screen ?? ""),
            let table = DemoData.canvas.items.first(where: { $0.id == "demo-table" }), let shot = DemoData.canvasPicture(table) {
@@ -339,6 +370,13 @@ extension AppModel {
 
 /// The sample app's code (no network). Its Canvas is in DemoCanvas.swift.
 enum DemoData {
+    static let vault: [VaultItem] = [
+        VaultItem(name: "TELEGRAM_BOT_TOKEN", label: "Telegram bot token", kind: .secret, savedAt: Date().addingTimeInterval(-3 * 3600)),
+        VaultItem(name: "LEAGUE", label: "League website sign-in", kind: .login, savedAt: Date().addingTimeInterval(-5 * 86400), site: "fixtures.example", user: "coach@club.example"),
+        VaultItem(name: "WEATHER_API_KEY", label: "Weather key", kind: .secret, savedAt: Date().addingTimeInterval(-9 * 86400)),
+        VaultItem(name: "PITCH_BOOKING", label: "Pitch booking", kind: .login, savedAt: Date().addingTimeInterval(-12 * 86400), site: "pitches.example", user: "sunday-five"),
+        VaultItem(name: "MAPS_KEY", label: "Maps key", kind: .secret, savedAt: Date().addingTimeInterval(-20 * 86400)),
+    ]
     static func files(_ dir: String) -> [RepoEntry] {
         func f(_ n: String, _ s: Int) -> RepoEntry { RepoEntry(name: n, path: dir.isEmpty ? n : "\(dir)/\(n)", type: "file", size: s) }
         func d(_ n: String) -> RepoEntry { RepoEntry(name: n, path: dir.isEmpty ? n : "\(dir)/\(n)", type: "dir") }
